@@ -13,6 +13,9 @@ function printSummary(result) {
   console.log(`Release gate profile=${result.manifest.profile} status=${result.manifest.overallStatus}`);
   for (const gate of result.manifest.gates) {
     console.log(`${gate.status.toUpperCase()} ${gate.gateId} ${gate.reasonCode}`);
+    if (gate.status === "failed" && Array.isArray(gate.observed?.failedTestFiles)) {
+      for (const file of gate.observed.failedTestFiles) console.log(`  failing test file: ${file}`);
+    }
   }
   console.log(`Evidence manifest: ${result.outputPath || "not written"}`);
 }

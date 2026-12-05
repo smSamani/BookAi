@@ -68,7 +68,7 @@ for diagnosis; raw command output is not uploaded.
 ## CI boundary
 
 `.github/workflows/release-gate.yml` uses read-only contents permission, pinned action commits, Node
-24.22.3, lockfile installation, and fourteen-day manifest artifact retention. Digest-pinned disposable PostgreSQL and Redis (database 15) services supply actual infrastructure test evidence. Test parsing handles TAP and Node 24 spec summaries, rejects missing/inconsistent counts and skipped infrastructure suites. The release policy is unchanged: required evidence must pass, including the main dependency audit. It does not use
+24.22.3, lockfile installation, and fourteen-day manifest artifact retention. Digest-pinned disposable PostgreSQL and Redis (database 15) services supply actual infrastructure test evidence. Test parsing handles TAP and Node 24 spec summaries, rejects missing/inconsistent counts and skipped infrastructure suites. Failed test commands can expose only bounded repository test-file paths, never assertion data or raw output. The release policy is unchanged: required evidence must pass, including the main dependency audit. It does not use
 `pull_request_target`, expose secrets to pull requests, deploy, promote, execute rollback, or add a
 dashboard. The same verifier is available locally through `npm run verify:release`.
 

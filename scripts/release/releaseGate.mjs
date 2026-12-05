@@ -1,5 +1,6 @@
 import { spawn, execFile as execFileCallback } from "node:child_process";
 import { createHash } from "node:crypto";
+import { statSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -78,6 +79,17 @@ export function parseTestSummary(output) {
   };
 }
 
+// Report only bounded repository test-file names, never assertion data or raw output.
+export function parseFailedTestFiles(output, cwd) {
+  const paths = new Set();
+  const pattern = /^test at (?:[^\r\n]*\/)?((?:server|agent)\/tests\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+(?:[.][A-Za-z0-9_-]+)*[.]test[.](?:m?js|ts)):\d+:\d+\s*$/gmu;
+  for (const match of String(output || "").matchAll(pattern)) {
+    if (match[1].length <= 160 && (!cwd || statSync(join(cwd, match[1]), { throwIfNoEntry: false })?.isFile())) paths.add(match[1]);
+    if (paths.size >= 12) break;
+  }
+  return [...paths];
+}
+
 function safeCommandEnvironment() {
   const env = { ...process.env, CI: "true", FORCE_COLOR: "0" };
   const forbidden = [
@@ -87,6 +99,8 @@ function safeCommandEnvironment() {
     "WAHA_HEALTHCHECK_API_KEY",
     "TELEGRAM_ADMIN_BOT_TOKEN",
     "TELEGRAM_WEBHOOK_SECRET_TOKEN",
+    "TELEGRAM_CUSTOMER_BOT_TOKEN",
+    "TELEGRAM_CUSTOMER_WEBHOOK_SECRET_TOKEN",
     "GEMINI_API_KEY",
     "OPENAI_API_KEY",
     "ANTHROPIC_API_KEY",
@@ -99,7 +113,7 @@ function safeCommandEnvironment() {
   return env;
 }
 
-function commandResult({ exitCode = null, signal = null, timedOut = false, commandFound = true, output = "", outputTruncated = false } = {}) {
+function commandResult({ exitCode = null, signal = null, timedOut = false, commandFound = true, output = "", outputTruncated = false, cwd } = {}) {
   const summary = parseTestSummary(output);
   return Object.freeze({
     exitCode,
@@ -107,6 +121,7 @@ function commandResult({ exitCode = null, signal = null, timedOut = false, comma
     timedOut,
     commandFound,
     ...summary,
+    failedTestFiles: exitCode !== 0 ? parseFailedTestFiles(output, cwd) : [],
     outputTruncated,
   });
 }
@@ -146,13 +161,13 @@ export async function runAllowListedCommand({ command, args, cwd, timeoutMs = DE
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolveResult(commandResult({ commandFound: error.code !== "ENOENT", output, outputTruncated }));
+      resolveResult(commandResult({ commandFound: error.code !== "ENOENT", output, outputTruncated, cwd }));
     });
     child.once("close", (exitCode, signal) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolveResult(commandResult({ exitCode, signal, timedOut, output, outputTruncated }));
+      resolveResult(commandResult({ exitCode, signal, timedOut, output, outputTruncated, cwd }));
     });
   });
 }
@@ -183,6 +198,7 @@ function statusForCommand(gate, result) {
     skippedCount: result.skippedCount ?? null,
     outputTruncated: result.outputTruncated ?? false,
     reportedSkip: result.reportedSkip ?? false,
+    failedTestFiles: result.failedTestFiles ?? [],
   };
   if (!result.commandFound) return createGateResult({ gateId: gate.gateId, status: "unavailable", severity: gate.severity, required: gate.required, reasonCode: "COMMAND_NOT_FOUND", observed, expected: { exitCode: 0 }, evidenceRef: `command:${COMMANDS[gate.gateId]?.commandId || gate.gateId}` });
   if (result.timedOut) return createGateResult({ gateId: gate.gateId, status: "failed", severity: gate.severity, required: gate.required, reasonCode: "COMMAND_TIMEOUT", observed, expected: { exitCode: 0 }, evidenceRef: `command:${COMMANDS[gate.gateId].commandId}` });

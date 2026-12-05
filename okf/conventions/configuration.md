@@ -6,8 +6,8 @@ resource: ../../
 tags: [conventions, configuration]
 status: stable
 generated:
-  by: openai-codex/gpt-5
-  at: 2026-08-12T09:40:43Z
+  by: openai/gpt-6.2
+  at: 2026-12-05T09:20:00Z
 sources:
   - id: root-env-example
     resource: ../../.env.example
@@ -471,3 +471,7 @@ This is a **required** OKF update per [AGENTS.md](/AGENTS.md)'s decision table (
 - Don't add a provider value to `adminSettingsStore`, PostgreSQL `value_json`, frontend source, or a new
   JSON store. Add the variable to the appropriate example, validate it through the secret provider, and
   document any safe reference or manual platform transfer in [SECRETS.md](../../server/security/SECRETS.md).
+
+## BookAi customer Telegram transport
+
+Customer bot configuration is distinct from operator Telegram: TELEGRAM_CUSTOMER_BOT_ENABLED is false by default; the customer token and webhook secret are separate non-enumerable values. No ambient fetch transport is provided; synthetic fixtures must inject a mock explicitly. See [customer transport](../architecture/components/telegram-customer-transport.md).

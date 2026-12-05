@@ -110,3 +110,5 @@
 - [integrations/google-maps.md](integrations/google-maps.md) — the admin coverage map.
 
 - [OpenAI Agents SDK routing foundation](components/openai-agents-sdk-router.md) — target primary orchestration with legacy workflow migration still pending.
+
+- [BookAi customer Telegram transport](components/telegram-customer-transport.md) — dedicated customer bot adapter; durable integration pending.

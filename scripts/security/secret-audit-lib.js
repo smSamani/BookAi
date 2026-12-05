@@ -92,7 +92,7 @@ function scanJsonValue(value, path, strict, findings) {
 }
 
 function scanTextPatterns(text, path, strict, findings) {
-  const assignments = /(?:GEMINI_API_KEY|OPENAI_API_KEY|WAHA_API_KEY|TELEGRAM_BOT_TOKEN|STAFF_BOOTSTRAP_PASSWORD|SERVICE_IDENTITY_TOKEN|MESSAGING_IDENTITY_ENCRYPTION_KEY|DATABASE_URL|TEST_DATABASE_URL|IMPORT_DATABASE_URL)\s*=\s*["']?([^\s"'#,}]+)["']?/gi;
+  const assignments = /(?:GEMINI_API_KEY|OPENAI_API_KEY|WAHA_API_KEY|TELEGRAM_BOT_TOKEN|TELEGRAM_ADMIN_BOT_TOKEN|TELEGRAM_WEBHOOK_SECRET_TOKEN|TELEGRAM_CUSTOMER_BOT_TOKEN|TELEGRAM_CUSTOMER_WEBHOOK_SECRET_TOKEN|STAFF_BOOTSTRAP_PASSWORD|SERVICE_IDENTITY_TOKEN|MESSAGING_IDENTITY_ENCRYPTION_KEY|DATABASE_URL|TEST_DATABASE_URL|IMPORT_DATABASE_URL)\s*=\s*["']?([^\s"'#,}]+)["']?/gi;
   for (const match of text.matchAll(assignments)) {
     const key = match[0].split(/\s*[:=]\s*/, 1)[0];
     const result = classifyValue({ path: `${path}:${key}`, key, value: match[1], strict });

@@ -131,3 +131,5 @@ attaches that URL to an error cause. The Webhook secret header is bounded and co
 path. Tests use fictional values and a transport fixture only; no real Telegram credential or message is
 contacted by the repository test suite. A real connectivity test requires explicit platform-injected
 credentials and an approved Chat and must contain no customer data.
+
+BookAi customer Telegram uses separate non-enumerable TELEGRAM_CUSTOMER_BOT_TOKEN and TELEGRAM_CUSTOMER_WEBHOOK_SECRET_TOKEN; never copy operator credentials into the customer config. The standalone customer adapter requires an explicitly injected transport. Both values are included in source secret auditing and removed from release command environments.

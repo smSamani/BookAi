@@ -26,6 +26,7 @@ import {
 import {
   parseReleaseGateArgs,
   parseTestSummary,
+  parseFailedTestFiles,
   runReleaseGate,
 } from "../../scripts/release/releaseGate.mjs";
 
@@ -196,6 +197,18 @@ describe("P8-T09 release-gate contracts", () => {
     assert.equal(parseTestSummary("Test output without a summary").skippedCount, null);
     assert.equal(parseTestSummary("ok 1 - optional suite # SKIP fixture missing").reportedSkip, true);
     assert.equal(parseTestSummary("﹣ optional suite # fixture missing").reportedSkip, true);
+  });
+
+  it("projects only bounded failing test-file paths, not assertion text", () => {
+    const sample = [
+      "test at /work/bookai/server/tests/fixture.test.js:42:5",
+      "AssertionError: synthetic details",
+      "test at agent/tests/example.test.js:5:1",
+      "test at /tmp/private.txt:42:5",
+    ].join("\n");
+    assert.deepEqual(parseFailedTestFiles(sample), ["server/tests/fixture.test.js", "agent/tests/example.test.js"]);
+    assert.deepEqual(parseFailedTestFiles(sample, process.cwd()), []);
+    assert.deepEqual(parseFailedTestFiles("test at server/tests/release-gate.test.js:1:1", process.cwd()), ["server/tests/release-gate.test.js"]);
   });
 
   it("fails closed for missing or inconsistent infrastructure test summaries", async () => {
