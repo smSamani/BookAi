@@ -681,7 +681,7 @@ export declare const publicStatusResultSchema: z.ZodType<PublicStatusResult>;
 export declare const agentToolResultSchema: z.ZodType<AgentToolResult<unknown>>;
 
 export type CustomerResponseWorkflowType = "booking" | "status" | "repair_guidance" | "escalation_follow_up";
-export type CustomerResponseChannel = "whatsapp";
+export type CustomerResponseChannel = "whatsapp" | "telegram";
 export type CustomerResponseStatus = "queued" | "existing";
 export type CustomerResponseInteractiveCapability = "none" | "numbered_text";
 export type CustomerResponseDirective = Record<string, unknown>;
@@ -902,7 +902,7 @@ export declare function createDeterministicCustomerResponseVersionMetadata(value
 export declare function serializeAgentVersionMetadata(value: unknown): string;
 
 export type LocalRunStatus = "running" | "completed" | "failed" | "aborted";
-export type LocalRunChannel = "whatsapp";
+export type LocalRunChannel = "whatsapp" | "telegram";
 export type LocalRunRoute = "customer_response" | "agent_graph";
 export type LocalRunWorkflowType = CustomerResponseWorkflowType;
 export type LocalRunDirective = string;

@@ -175,9 +175,9 @@ async function assertResponseLink(queryExecutor, { run, responseId, responseRequ
   const row = result.rows[0];
   if (!row
     || row.conversation_id !== run.conversationId
-    || row.channel !== "whatsapp"
+    || row.channel !== run.channel
     || row.message_conversation_id !== run.conversationId
-    || row.message_channel !== "whatsapp"
+    || row.message_channel !== run.channel
     || row.response_id !== responseId
     || (responseRequestId && row.response_request_id !== responseRequestId)) {
     throw repositoryConflict("The local run response linkage is invalid.");

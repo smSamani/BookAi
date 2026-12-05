@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { withTransaction } from "../db/transaction.js";
+import { createPostgresTelegramConsentRepository } from "../repositories/postgres/postgresTelegramConsentRepository.js";
 import { createPostgresRepositories } from "../repositories/postgres/index.js";
 import {
   ESCALATION_ANSWER_DELIVERY_VERSION,
@@ -95,6 +96,8 @@ function assertExistingDelivery(existing, message, command, expected) {
     || !sameId(existing.messageId, message.id)
     || !sameId(existing.conversationId, command.conversationId)
     || !sameId(existing.recipientIdentityId, expected.recipientIdentityId)
+    || existing.channel !== expected.channel || message.channel !== expected.channel
+    || message.metadata?.consentEpoch !== expected.consentEpoch
     || existing.content?.type !== "text"
     || existing.content?.text !== expected.text
     || message.body !== expected.text
@@ -180,16 +183,20 @@ export function createEscalationAnswerDeliveryService({ config, pool, repositori
         if (!conversation || conversation.status !== "active") throw fail("ESCALATION_ANSWER_CONVERSATION_INVALID", "The customer conversation is not active.");
         if (!sameId(conversation.id, answer.conversationId)) throw fail("ESCALATION_ANSWER_TICKET_MISMATCH", "The answer conversation is invalid.");
         const identity = await txRepositories.channelIdentityRepository.findChannelIdentityById(conversation.channelIdentityId);
-        if (!identity || identity.channel !== "whatsapp" || identity.customerId !== conversation.customerId || !identity.hasProtectedRecipientTarget) {
-          throw fail("ESCALATION_ANSWER_RECIPIENT_UNAVAILABLE", "The trusted WhatsApp recipient is unavailable.");
+        if (!identity || !["whatsapp", "telegram"].includes(identity.channel) || identity.customerId !== conversation.customerId || !identity.hasProtectedRecipientTarget) {
+          throw fail("ESCALATION_ANSWER_RECIPIENT_UNAVAILABLE", "The trusted customer recipient is unavailable.");
         }
+        const grant = identity.channel === "telegram"
+          ? await createPostgresTelegramConsentRepository({ executor: client }).loadTurnGrant({ conversationId: conversation.id, normalizedTurnId: ticket.sourceTurnId, forUpdate: true })
+          : null;
+        if (identity.channel === "telegram" && !grant) throw fail("ESCALATION_ANSWER_RECIPIENT_UNAVAILABLE", "The Telegram source turn no longer has a current consent grant.");
         const locale = conversation.language;
         if (locale !== "en" && locale !== "tr") throw fail("ESCALATION_ANSWER_LOCALE_UNAVAILABLE", "The conversation language is not resolved.");
         let text;
         try {
           text = renderEscalationCustomerAnswer(answer.normalizedAnswer, locale);
         } catch (cause) {
-          throw fail("ESCALATION_ANSWER_CONTENT_INVALID", "The accepted answer cannot be rendered safely for WhatsApp.", { cause });
+          throw fail("ESCALATION_ANSWER_CONTENT_INVALID", "The accepted answer cannot be rendered safely.", { cause });
         }
         const metadata = escalationAnswerDeliveryMetadataSchema.parse({
           source: "escalation_answer_delivery",
@@ -200,18 +207,19 @@ export function createEscalationAnswerDeliveryService({ config, pool, repositori
           conversationId: answer.conversationId,
           locale,
           answerVersion: answer.answerVersion,
+          ...(grant ? { consentEpoch: grant.consentEpoch } : {}),
         });
 
         let outbox;
         if (existing) {
           const message = await txRepositories.messageRepository.findMessageById(existing.messageId);
-          assertExistingDelivery(existing, message, command, { recipientIdentityId: identity.id, text });
+          assertExistingDelivery(existing, message, command, { recipientIdentityId: identity.id, text, channel: identity.channel, consentEpoch: grant?.consentEpoch });
           outbox = existing;
         } else {
           const message = await txRepositories.messageRepository.createMessage({
             id: randomUUID(),
             conversationId: conversation.id,
-            channel: "whatsapp",
+            channel: identity.channel,
             direction: "outbound",
             contentType: "text",
             senderType: "agent",
@@ -227,7 +235,7 @@ export function createEscalationAnswerDeliveryService({ config, pool, repositori
             id: randomUUID(),
             messageId: message.id,
             conversationId: conversation.id,
-            channel: "whatsapp",
+            channel: identity.channel,
             recipientIdentityId: identity.id,
             content: { type: "text", text },
             idempotencyKey,
@@ -236,7 +244,7 @@ export function createEscalationAnswerDeliveryService({ config, pool, repositori
           });
           if (!created.created) {
             const existingMessage = await txRepositories.messageRepository.findMessageById(created.outbox.messageId);
-            assertExistingDelivery(created.outbox, existingMessage, command, { recipientIdentityId: identity.id, text });
+            assertExistingDelivery(created.outbox, existingMessage, command, { recipientIdentityId: identity.id, text, channel: identity.channel, consentEpoch: grant?.consentEpoch });
           }
           outbox = created.outbox;
         }

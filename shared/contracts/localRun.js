@@ -9,7 +9,7 @@ import { agentVersionMetadataSchema, validateNewAgentVersionMetadata } from "./a
 
 export const LOCAL_RUN_SCHEMA_VERSION = "local-run-record-v1";
 export const LOCAL_RUN_STATUSES = Object.freeze(["running", "completed", "failed", "aborted"]);
-export const LOCAL_RUN_CHANNELS = Object.freeze(["whatsapp"]);
+export const LOCAL_RUN_CHANNELS = Object.freeze(["whatsapp", "telegram"]);
 export const LOCAL_RUN_ROUTES = Object.freeze(["customer_response", "agent_graph"]);
 export const LOCAL_RUN_WORKFLOW_TYPES = Object.freeze([...CUSTOMER_RESPONSE_WORKFLOW_TYPES]);
 export const LOCAL_RUN_DIRECTIVES = Object.freeze([

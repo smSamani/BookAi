@@ -6,8 +6,8 @@ resource: ../../../agent/src/response/flow.js
 tags: [architecture, agent, customer-response, outbox, whatsapp, security]
 status: draft
 generated:
-  by: openai-codex/gpt-5
-  at: 2026-08-11T12:03:03Z
+  by: openai/gpt-6.2
+  at: 2026-12-05T09:44:00Z
 sources:
   - id: architecture-doc
     resource: ../../../docs/architecture/customer-response-flow.md
@@ -127,3 +127,7 @@ directives, prompt-injection attempts, idempotency, provider isolation, and disa
 The PostgreSQL test uses a generated schema and verifies concurrent replay creates one canonical message
 and one Outbox row when an explicit safe `TEST_DATABASE_URL` is available. Production routing, live
 WhatsApp delivery, and a production approved-content corpus are not claimed by this component.
+
+## BookAi customer channel adaptation
+
+BookAi Telegram requests and queue commands require a persisted source turn. The response flow keeps fixed template rendering and legacy WhatsApp idempotency stable; Telegram response identity includes exact channel/conversation/source-turn. Replay also matches original source and consent epoch in durable canonical metadata; local-run linkage checks source and channel. PostgreSQL resolves the trusted conversation channel and exact grant epoch from every source membership, adds that epoch to canonical message metadata, and persists one local run. No caller can choose a different recipient.

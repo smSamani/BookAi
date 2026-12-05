@@ -6,8 +6,8 @@ resource: ../../../server/services/localRunService.js
 tags: [architecture, component, observability, local-run, postgres, customer-response, phase-8]
 status: stable
 generated:
-  by: openai-codex/gpt-5
-  at: 2026-08-12T10:37:25Z
+  by: openai/gpt-6.2
+  at: 2026-12-05T09:44:00Z
 sources:
   - id: architecture-doc
     resource: ../../../docs/architecture/local-run-logging.md
@@ -89,3 +89,7 @@ linkage, one-run/one-Outbox response integration, and version snapshot restart/r
 through P8-T08 are complete within their separate boundaries; P8-T08 consumes persisted duration as
 latency evidence without changing local-run persistence. P8-T09 consumes only bounded release evidence
 and does not change local-run persistence.
+
+## BookAi customer channel adaptation
+
+Migration 0025 permits local response-run channel telegram while preserving existing WhatsApp evidence. The canonical Outbox and message channel must equal the local run channel. Model/provider tracing remains disabled in the isolated demo.

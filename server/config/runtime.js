@@ -243,6 +243,8 @@ export function resolveRuntimeConfig({ env = process.env, driver: requestedDrive
     throw new RuntimeConfigurationError("JSON persistence mode cannot enable WhatsApp webhook ingress.");
   }
 
+  const langsmithTracing = resolveLangSmithTracingConfig({ env });
+  if (telegramCustomer.enabled && langsmithTracing.enabled) throw new RuntimeConfigurationError("External tracing is disabled in Telegram customer fixture mode.");
   const config = {
     driver,
     environment: safeEnvironmentName(env),
@@ -266,7 +268,7 @@ export function resolveRuntimeConfig({ env = process.env, driver: requestedDrive
     conversationProcessing,
     turnAssembly,
     phase4Acceptance,
-    langsmithTracing: resolveLangSmithTracingConfig({ env }),
+    langsmithTracing,
     onlineMonitoring: resolveOnlineMonitoringConfig({ env }),
     costLatencyBudgets: resolveCostLatencyBudgetsConfig({ env }),
     recipientTarget,

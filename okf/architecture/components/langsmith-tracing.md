@@ -6,8 +6,8 @@ resource: ../../../server/services/langsmithTracing.js
 tags: [architecture, component, observability, langsmith, local-run, phase-8]
 status: stable
 generated:
-  by: openai-codex/gpt-5
-  at: 2026-08-12T10:37:25Z
+  by: openai/gpt-6.2
+  at: 2026-12-05T09:44:00Z
 sources:
   - id: architecture-doc
     resource: ../../../docs/architecture/langsmith-tracing.md
@@ -110,3 +110,7 @@ version snapshot, and one trace projection. P8-T08 may consume safe timing or pr
 when supplied by an authoritative application boundary, but LangSmith remains non-authoritative and
 does not provide current pricing evidence. P8-T09 consumes only bounded release evidence and does not
 change the LangSmith authority or provider boundary.
+
+## BookAi customer channel adaptation
+
+The metadata-only trace contract recognizes telegram customer responses as well as legacy whatsapp, without adding any raw provider or customer content. No live trace export was enabled.

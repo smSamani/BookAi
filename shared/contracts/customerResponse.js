@@ -10,7 +10,7 @@ import { escalationFollowUpDirectiveSchema, ESCALATION_FOLLOW_UP_RESPONSE_KEYS }
 export const CUSTOMER_RESPONSE_FLOW_VERSION = "customer-response-flow-v1";
 export const CUSTOMER_RESPONSE_TEMPLATE_VERSION = "v1";
 export const CUSTOMER_RESPONSE_WORKFLOW_TYPES = Object.freeze(["booking", "status", "repair_guidance", "escalation_follow_up"]);
-export const CUSTOMER_RESPONSE_CHANNELS = Object.freeze(["whatsapp"]);
+export const CUSTOMER_RESPONSE_CHANNELS = Object.freeze(["whatsapp", "telegram"]);
 export const CUSTOMER_RESPONSE_STATUSES = Object.freeze(["queued", "existing"]);
 export const CUSTOMER_RESPONSE_INTERACTIVE_CAPABILITIES = Object.freeze(["none", "numbered_text"]);
 
@@ -46,9 +46,9 @@ export const customerResponseRequestSchema = z.strictObject({
   directive: customerResponseDirectiveSchema,
   locale: knowledgeLocaleSchema,
   languagePolicyVersion: z.literal(CUSTOMER_LANGUAGE_POLICY_VERSION),
-  channel: z.literal("whatsapp"),
+  channel: customerResponseChannelSchema,
   createdAt: isoTimestamp,
-});
+}).refine(value => value.channel !== "telegram" || Boolean(value.normalizedTurnId), { message: "Telegram response requires a persisted source turn." });
 
 export const customerResponseProvenanceSchema = z.strictObject({
   workflowType: customerResponseWorkflowTypeSchema,
@@ -68,14 +68,14 @@ export const queueCustomerResponseCommandSchema = z.strictObject({
   conversationId: UUID,
   normalizedTurnId: UUID.optional(),
   idempotencyKey: z.string().regex(/^customer-response-v1:[a-f0-9]{64}$/),
-  channel: z.literal("whatsapp"),
+  channel: customerResponseChannelSchema,
   content: z.strictObject({
     type: z.literal("text"),
     text: BOUNDED_TEXT,
     choices: z.array(customerResponseSafeChoiceSchema).max(10).optional(),
   }),
   provenance: customerResponseProvenanceSchema,
-});
+}).refine(value => value.channel !== "telegram" || Boolean(value.normalizedTurnId), { message: "Telegram response requires a persisted source turn." });
 
 export const customerResponseResultSchema = z.strictObject({
   responseId: UUID,

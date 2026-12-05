@@ -11,6 +11,10 @@ import { resolveTelegramCustomerConfig } from "../config/telegramCustomer.js";
 import { resolveRuntimeConfig } from "../config/runtime.js";
 import { createRuntime } from "../createRuntime.js";
 import { createServer } from "../app.js";
+import { createCustomerResponseRequest, createCustomerResponseFlow } from "../../agent/src/response/flow.js";
+import { createCustomerResponseOutboxService } from "../services/customerResponseOutboxService.js";
+import { createEscalationService } from "../services/escalationService.js";
+import { createEscalationAnswerDeliveryService } from "../services/escalationAnswerDeliveryService.js";
 import { createOutboundDeliveryService } from "../services/outboundDeliveryService.js";
 
 const availability = await probeTestDatabase();
@@ -78,6 +82,135 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
     });
     return outbox.outbox.id;
   }
+
+  async function seedTurn(conversationId, messages) {
+    const turnId = randomUUID();
+    const at = messages[0].createdAt;
+    const last = messages.at(-1).createdAt;
+    await database.pool.query(
+      `INSERT INTO normalized_turns (id, conversation_id, processing_batch_id, status, first_message_at,
+        last_message_at, quiet_window_until, maximum_wait_until, version, created_at, updated_at, ready_at)
+       VALUES ($1,$2,$3,'ready',$4,$5,$5,$5,0,$4,$5,$5)`,
+      [turnId, conversationId, randomUUID(), at, last],
+    );
+    for (const [position, message] of messages.entries()) await database.pool.query(
+      `INSERT INTO normalized_turn_memberships (normalized_turn_id, conversation_id, message_id, message_position, received_at)
+       VALUES ($1,$2,$3,$4,$5)`, [turnId, conversationId, message.id, position, message.createdAt],
+    );
+    return turnId;
+  }
+
+  async function grantAndTurn(user = 200001, eventBase = 1) {
+    await send(user, 1, eventBase, "/start");
+    const fixture = await noticeFor(user);
+    await dispatcher.process(fixture.consent.noticeOutboxId);
+    await send(user, 3, eventBase + 1, "/consent");
+    await send(user, 4, eventBase + 2, "Synthetic status inquiry");
+    const messages = await repos.messageRepository.listMessagesForConversation(fixture.conversation.id);
+    const message = messages.find(m => m.direction === "inbound");
+    const turnId = await seedTurn(fixture.conversation.id, [message]);
+    await repos.conversationRepository.updateConversationActivity(fixture.conversation.id, { language: "en" });
+    return { ...fixture, turnId, message };
+  }
+
+  it("queues the existing fixed response flow for the exact current Telegram source turn, once", async () => {
+    const a = await grantAndTurn();
+    const b = await grantAndTurn(200002, 10);
+    const response = createCustomerResponseOutboxService({ pool: database.pool, repositories: repos,
+      versionMetadataConfig: { releaseVersion: "test-fixture" } });
+    const workflowId = randomUUID();
+    const flow = createCustomerResponseFlow({ config: { enabled: true }, enqueue: response.enqueue,
+      getCurrentWorkflowVersion: async () => 1 });
+    const request = createCustomerResponseRequest({
+      conversationId: a.conversation.id, normalizedTurnId: a.turnId, channel: "telegram", workflowType: "status",
+      workflowId, workflowVersion: 1, locale: "en",
+      directive: { workflowId, conversationId: a.conversation.id, version: 1, status: "collecting", action: "ASK_STATUS_REFERENCE" },
+    });
+    const prepared = await flow.render(request);
+    await assert.rejects(response.enqueue({ ...prepared.command, channel: "whatsapp" }), /channel/);
+    await assert.rejects(response.enqueue({ ...prepared.command, normalizedTurnId: b.turnId }), /consent grant/);
+    const first = await flow.submit(request);
+    const replay = await flow.submit(request);
+    assert.equal(first.outboxMessageId, replay.outboxMessageId);
+    await send(200001, 5, 4, "Second synthetic status inquiry");
+    const secondMessage = (await repos.messageRepository.listMessagesForConversation(a.conversation.id)).find(m => m.body === "Second synthetic status inquiry");
+    const secondTurn = await seedTurn(a.conversation.id, [secondMessage]);
+    await assert.rejects(response.enqueue({ ...prepared.command, normalizedTurnId: secondTurn }), /bound to different/);
+    const secondPrepared = await flow.render({ ...request, normalizedTurnId: secondTurn });
+    assert.notEqual(prepared.idempotencyKey, secondPrepared.idempotencyKey);
+    const run = await repos.localRunRepository.findByResponseId(first.responseId);
+    assert.equal(run.channel, "telegram");
+    assert.equal((await dispatcher.process(first.outboxMessageId)).outcome, "sent");
+    assert.equal(sends.at(-1).chat_id, "200001");
+    await send(200001, 7, 5, "/stop");
+    await send(200001, 8, 6, "/start");
+    const newConsent = await noticeFor(200001);
+    await dispatcher.process(newConsent.consent.noticeOutboxId);
+    await send(200001, 10, 7, "/consent");
+    await assert.rejects(response.enqueue(prepared.command), /consent grant/);
+  });
+
+  it("rejects a mixed-epoch turn even if one membership is current", async () => {
+    const a = await grantAndTurn();
+    await send(200001, 5, 4, "Old unassigned synthetic message");
+    await send(200001, 6, 5, "/stop");
+    await send(200001, 7, 6, "/start");
+    const newConsent = await noticeFor(200001);
+    await dispatcher.process(newConsent.consent.noticeOutboxId);
+    await send(200001, 9, 7, "/consent");
+    await send(200001, 10, 8, "New unassigned synthetic message");
+    const messages = await repos.messageRepository.listMessagesForConversation(a.conversation.id);
+    const old = messages.find(m => m.body === "Old unassigned synthetic message");
+    const fresh = messages.find(m => m.body === "New unassigned synthetic message");
+    const mixedTurn = await seedTurn(a.conversation.id, [old, fresh]);
+    assert.equal(await consentRepo.loadTurnGrant({ conversationId: a.conversation.id, normalizedTurnId: mixedTurn }), null);
+  });
+
+  it("returns a separately accepted operator answer through the correct customer Telegram Outbox", async () => {
+    const a = await grantAndTurn();
+    const b = await grantAndTurn(200002, 10);
+    const now = () => new Date().toISOString();
+    const escalation = createEscalationService({ repository: repos.escalationTicketRepository, clock: () => new Date() });
+    const ticket = await escalation.createTicket({
+      conversationId: a.conversation.id, sourceTurnId: a.turnId, sourceWorkflowId: randomUUID(), sourceRunId: randomUUID(),
+      category: "unknown", normalizedQuestionFingerprint: "b".repeat(64), createOperationId: randomUUID(),
+      safeContext: { intent: "unknown", conversationWorkflowType: "booking", language: "en" }, createdAt: now(),
+    });
+    const notification = await repos.escalationTicketNotificationRepository.createOrGetNotification({
+      ticketId: ticket.ticketId, conversationId: a.conversation.id, destinationChatId: "-1001234567890", createdAt: now(),
+    });
+    const claimed = await repos.escalationTicketNotificationRepository.claimNotification({
+      notificationId: notification.notification.notificationId, workerOwner: "fixture-operator", now: now(), leaseDurationMs: 30_000, maxAttempts: 3,
+    });
+    const sent = await repos.escalationTicketNotificationRepository.markSent({
+      notificationId: claimed.notification.notificationId, leaseToken: claimed.notification.leaseToken,
+      externalChatId: "-1001234567890", externalMessageId: "20000", sentAt: now(),
+    });
+    await escalation.transitionTicket({ ticketId: ticket.ticketId, conversationId: a.conversation.id, expectedStateVersion: 1,
+      action: "mark_notified", operationId: randomUUID(), requestedAt: now() });
+    const accepted = await repos.escalationTicketRepository.acceptAdminAnswer({
+      replyToMessageId: sent.notification.externalMessageId, externalUpdateId: "30000", externalChatId: "-1001234567890",
+      externalMessageId: "40000", externalUserId: "123456789", answerText: "The support team can confirm the next step.",
+      answerFingerprint: "c".repeat(64), createdAt: now(),
+    });
+    assert.equal(accepted.outcome, "accepted");
+    const service = createEscalationAnswerDeliveryService({ config: { enabled: true, recoveryBatchSize: 100 },
+      pool: database.pool, repositories: repos, escalationService: escalation });
+    const command = { ticketId: ticket.ticketId, answerId: accepted.answer.answerId, conversationId: a.conversation.id,
+      deliveryOperationId: randomUUID(), requestedAt: now() };
+    await assert.rejects(service.schedule({ ...command, conversationId: b.conversation.id }), /match/);
+    const first = await service.schedule(command);
+    const replay = await service.schedule({ ...command, deliveryOperationId: randomUUID() });
+    assert.equal(first.outboxMessageId, replay.outboxMessageId);
+    const outbox = await repos.outboxRepository.findOutboxMessageById(first.outboxMessageId);
+    assert.equal(outbox.channel, "telegram");
+    assert.equal(outbox.recipientIdentityId, a.identity.id);
+    const outcome = await dispatcher.process(outbox.id);
+    assert.equal(outcome.outcome, "sent");
+    assert.equal(sends.at(-1).chat_id, "200001");
+    assert.equal((await service.handleOutboxOutcome(outcome)).outcome, "completed");
+    assert.equal((await dispatcher.process(outbox.id)).outcome, "noop");
+  });
 
   it("persists notice once, requires delivered notice before opt-in, and stores only post-consent text", async () => {
     assert.equal((await send(200001, 1, 1, "/start")).statusCode, 202);
@@ -159,6 +292,7 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
     const { TEST_DATABASE_URL, ...unsafeEnv } = runtimeEnv;
     assert.throws(() => resolveRuntimeConfig({ env: { ...unsafeEnv, DATABASE_URL: "postgresql://fixture@127.0.0.1/runtime_demo" } }), /test fixtures/);
     assert.throws(() => resolveRuntimeConfig({ env: { ...runtimeEnv, NODE_ENV: "development", DATABASE_URL: "postgresql://fixture@127.0.0.1/runtime_demo" } }), /test fixtures/);
+    assert.throws(() => resolveRuntimeConfig({ env: { ...runtimeEnv, AGENT_LANGSMITH_TRACING_ENABLED: "true", LANGSMITH_PROJECT: "bookai-test", LANGSMITH_API_KEY: "fixture-trace-secret" } }), /tracing is disabled/);
     await assert.rejects(createRuntime({ env: runtimeEnv, pool: database.pool, ownPool: false }), /injected fixture/);
     const runtime = await createRuntime({
       env: runtimeEnv, pool: database.pool, ownPool: false,

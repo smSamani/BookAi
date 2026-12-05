@@ -51,6 +51,8 @@ describe("P7-T07 pending follow-up response boundary", () => {
     const followUp = result();
     const request = createPendingFollowUpResponseRequest({ followUpResult: followUp, normalizedTurnId: sourceTurnId });
     assert.equal(request.workflowType, "escalation_follow_up");
+    const telegramRequest = createPendingFollowUpResponseRequest({ followUpResult: followUp, normalizedTurnId: sourceTurnId, channel: "telegram" });
+    assert.equal((await flow().render(telegramRequest)).command.channel, "telegram");
     assert.equal(request.workflowId, ticketId);
     const prepared = await flow().render(request);
     assert.match(prepared.rendered.text, /support team/i);

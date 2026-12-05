@@ -1,12 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { withTransaction } from "../db/transaction.js";
+import { createPostgresTelegramConsentRepository } from "../repositories/postgres/postgresTelegramConsentRepository.js";
 import { createPostgresRepositories } from "../repositories/postgres/index.js";
 import { repositoryConflict, repositoryNotFound } from "../repositories/repositoryErrors.js";
 import { validateQueueCustomerResponseCommand } from "../../shared/contracts/customerResponse.js";
 import { createDeterministicCustomerResponseVersionMetadata } from "../../shared/contracts/agentVersionMetadata.js";
 import { createLangSmithTraceEnvelope } from "./langsmithTracing.js";
-
-const CHANNEL = "whatsapp";
 
 function stableJson(value) {
   if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
@@ -47,13 +46,15 @@ function comparableMetadata(metadata = {}) {
   };
 }
 
-function assertExistingMatches(existing, message, command) {
+function assertExistingMatches(existing, message, command, grant) {
   const expectedContent = { type: "text", text: command.content.text };
   if (existing.conversationId !== command.conversationId
-    || existing.channel !== CHANNEL
+    || existing.channel !== command.channel
     || stableJson(existing.content) !== stableJson(expectedContent)
     || !message
     || message.conversationId !== command.conversationId
+    || message.channel !== command.channel
+    || (command.channel === "telegram" && (!grant || message.metadata?.sourceTurnId !== command.normalizedTurnId || message.metadata?.consentEpoch !== grant.consentEpoch))
     || message.recipientChannelIdentityId !== existing.recipientIdentityId
     || stableJson(comparableMetadata(message.metadata)) !== stableJson(comparableMetadata(provenanceMetadata(command)))) {
     throw repositoryConflict("The customer response idempotency key is bound to different delivery data.");
@@ -67,7 +68,7 @@ function responseRunInput(command, { startedAt, outboxMessageId, versionMetadata
     responseRequestId: command.responseRequestId,
     responseId: command.responseId,
     outboxMessageId,
-    channel: CHANNEL,
+    channel: command.channel,
     workflowType: command.provenance.workflowType,
     workflowId: command.provenance.workflowId,
     workflowVersion: command.provenance.workflowVersion,
@@ -92,6 +93,8 @@ async function ensureResponseRun(repositories, command, outboxMessageId, created
   const existing = await localRuns.findByResponseId(command.responseId);
   if (existing) {
     if (existing.conversationId !== command.conversationId
+      || existing.channel !== command.channel
+      || (command.channel === "telegram" && existing.sourceTurnId !== command.normalizedTurnId)
       || existing.responseId !== command.responseId
       || existing.outboxMessageId !== outboxMessageId) {
       throw repositoryConflict("The customer response is linked to conflicting local run evidence.");
@@ -124,11 +127,11 @@ async function ensureResponseRun(repositories, command, outboxMessageId, created
   return completed.run;
 }
 
-async function findExisting(repositories, command) {
+async function findExisting(repositories, command, grant) {
   const existing = await repositories.outboxRepository.findOutboxMessageByIdempotencyKey(command.idempotencyKey);
   if (!existing) return undefined;
   const message = existing.messageId ? await repositories.messageRepository.findMessageById(existing.messageId) : undefined;
-  assertExistingMatches(existing, message, command);
+  assertExistingMatches(existing, message, command, grant);
   return { outboxMessageId: existing.id, status: "existing" };
 }
 
@@ -186,19 +189,25 @@ export function createCustomerResponseOutboxService({
         if (!conversation) throw repositoryNotFound("Customer response conversation");
         if (conversation.status !== "active") throw repositoryConflict("Customer responses may only target an active conversation.");
         const identity = await txRepositories.channelIdentityRepository.findChannelIdentityById(conversation.channelIdentityId);
-        if (!identity || identity.channel !== CHANNEL) throw repositoryConflict("The customer response conversation is not a WhatsApp conversation.");
+        if (!identity || identity.channel !== command.channel) throw repositoryConflict("The customer response channel does not match the trusted conversation.");
+        const grant = command.channel === "telegram"
+          ? await createPostgresTelegramConsentRepository({ executor: client }).loadTurnGrant({ conversationId: conversation.id, normalizedTurnId: command.normalizedTurnId, forUpdate: true })
+          : null;
+        if (command.channel === "telegram" && (!grant || !identity.hasProtectedRecipientTarget)) {
+          throw repositoryConflict("The Telegram response does not have a current source-turn consent grant.");
+        }
 
-        const existing = await findExisting(txRepositories, command);
+        const existing = await findExisting(txRepositories, command, grant);
         if (existing) {
           await ensureResponseRun(txRepositories, command, existing.outboxMessageId, createdAt, "RESPONSE_EXISTING", versionMetadata);
           return { result: existing, traceRun: null };
         }
 
-        const metadata = provenanceMetadata(command);
+        const metadata = { ...provenanceMetadata(command), ...(grant ? { consentEpoch: grant.consentEpoch, sourceTurnId: command.normalizedTurnId } : {}) };
         const message = await txRepositories.messageRepository.createMessage({
           id: randomUUID(),
           conversationId: conversation.id,
-          channel: CHANNEL,
+          channel: command.channel,
           direction: "outbound",
           contentType: "text",
           senderType: "agent",
@@ -214,7 +223,7 @@ export function createCustomerResponseOutboxService({
           id: randomUUID(),
           messageId: message.id,
           conversationId: conversation.id,
-          channel: CHANNEL,
+          channel: command.channel,
           recipientIdentityId: identity.id,
           content: { type: "text", text: command.content.text },
           idempotencyKey: command.idempotencyKey,
@@ -225,7 +234,7 @@ export function createCustomerResponseOutboxService({
           const existingMessage = created.outbox.messageId
             ? await txRepositories.messageRepository.findMessageById(created.outbox.messageId)
             : undefined;
-          assertExistingMatches(created.outbox, existingMessage, command);
+          assertExistingMatches(created.outbox, existingMessage, command, grant);
           throw repositoryConflict("Concurrent customer response creation requires a replay.", {
             details: { retryableReplay: true },
           });
@@ -247,7 +256,9 @@ export function createCustomerResponseOutboxService({
       return committed.result;
     } catch (error) {
       if (error?.code === "repository_conflict" && error.details?.retryableReplay === true) {
-        const existing = await findExisting(repositories, command).catch(() => undefined);
+        const grant = command.channel === "telegram" ? await createPostgresTelegramConsentRepository({ executor: pool })
+          .loadTurnGrant({ conversationId: command.conversationId, normalizedTurnId: command.normalizedTurnId }).catch(() => null) : null;
+        const existing = await findExisting(repositories, command, grant).catch(() => undefined);
         if (existing) return existing;
       }
       throw error;

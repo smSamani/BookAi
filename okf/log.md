@@ -1,6 +1,7 @@
 # BookAi OKF Update Log
 
 ## 2026-12-05
+- **Telegram fixed response and operator answer channel adaptation**: migration 0025, channel-aware fixed response and local-run linkage, trusted all-membership source consent epoch and correct operator-answer customer recipient; synthetic PostgreSQL and mock Bot API scenarios verify replay and cross-scope rejection.
 - **Telegram customer durable inbox and consent**: migration 0024, field-limited raw webhook, protected recipient, bot scope and consent sequencing/epochs, explicit isolated fixture runtime, atomic mock Outbox authorization and no automatic retry of ambiguous sends. Fixed clean-checkout CI test race by making JSON settings reads non-writing.
 - **Telegram customer adapter**: introduced a dedicated disabled-by-default customer bot config and authenticated private text adapter, scoped message IDs, separate consent commands, and injected mock official API sends. Operator adapter is unchanged. Durable inbox/outbox and consent remain pending.
 - **Agents SDK migration foundation**: added the pinned official SDK Agent/Runner and strict route decision with explicit injected model, tracing disabled, no tools or session, consent/oversight gate and deterministic policy precedence. ADR-013 supersedes primary LangGraph choice; durable consumption and legacy flow migration remain pending.

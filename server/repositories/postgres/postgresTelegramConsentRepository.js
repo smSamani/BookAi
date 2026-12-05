@@ -58,7 +58,35 @@ export function createPostgresTelegramConsentRepository({ executor } = {}) {
     return row ? { conversationId: row.id, consentGranted: row.consent_status === "granted" && row.notice_version === NOTICE_VERSION,
       automationAllowed: row.conversation_status === "active" } : null;
   }
-  return Object.freeze({ find, record, loadEligibility });
+  // Resolve exact grant ownership from persisted source memberships, not a
+  // model/caller-supplied epoch. A mixed or stale turn is never revived.
+  async function loadTurnGrant({ conversationId, normalizedTurnId, forUpdate = false } = {}) {
+    const result = await executor.query(
+      `SELECT conversation.id, consent.last_command_sequence::text AS epoch
+       FROM normalized_turns turn
+       JOIN conversations conversation ON conversation.id = turn.conversation_id
+       JOIN channel_identities identity ON identity.id = conversation.channel_identity_id AND identity.channel = 'telegram'
+       JOIN telegram_customer_consents consent ON consent.identity_id = identity.id
+       WHERE turn.id = $1 AND turn.conversation_id = $2
+         AND turn.status IN ('ready','processing','completed')
+         AND conversation.status = 'active' AND consent.status = 'granted' AND consent.notice_version = $3
+         AND EXISTS (SELECT 1 FROM normalized_turn_memberships member WHERE member.normalized_turn_id = turn.id)
+         AND NOT EXISTS (
+           SELECT 1 FROM normalized_turn_memberships member
+           JOIN messages message ON message.id = member.message_id
+           WHERE member.normalized_turn_id = turn.id AND (
+             message.channel <> 'telegram' OR message.direction <> 'inbound'
+             OR message.sender_channel_identity_id IS DISTINCT FROM identity.id
+             OR message.metadata_json->>'consentEpoch' IS DISTINCT FROM consent.last_command_sequence::text
+           )
+         )
+       ${forUpdate ? "FOR UPDATE OF consent, conversation" : ""}`,
+      [requiredUuid(normalizedTurnId, "normalizedTurnId"), requiredUuid(conversationId, "conversationId"), NOTICE_VERSION],
+    );
+    const row = result.rows[0];
+    return row ? Object.freeze({ conversationId: row.id, consentEpoch: row.epoch }) : null;
+  }
+  return Object.freeze({ find, record, loadEligibility, loadTurnGrant });
 }
 
 export { NOTICE_VERSION as TELEGRAM_CONSENT_NOTICE_VERSION };

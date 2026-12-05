@@ -16,6 +16,7 @@ export class EscalationFollowUpResponseError extends Error {
 export function createPendingFollowUpResponseRequest({
   followUpResult,
   normalizedTurnId,
+  channel = "whatsapp",
   languagePolicyResult,
   responseRequestId,
   createdAt,
@@ -46,6 +47,7 @@ export function createPendingFollowUpResponseRequest({
       locale: result.directive.locale,
       languagePolicyResult,
       normalizedTurnId,
+      channel,
       responseRequestId,
       createdAt,
     });

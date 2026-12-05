@@ -66,7 +66,7 @@ export const langSmithTraceEnvelopeSchema = z.strictObject({
   name: z.literal(LANGSMITH_TRACE_ROOT_NAME),
   runType: z.literal(LANGSMITH_TRACE_RUN_TYPE),
   environment: SAFE_NAME,
-  channel: z.literal("whatsapp"),
+  channel: z.enum(["whatsapp", "telegram"]),
   route: z.literal("customer_response"),
   workflowType: z.enum(LOCAL_RUN_WORKFLOW_TYPES),
   directive: z.enum(LOCAL_RUN_DIRECTIVES),

@@ -41,6 +41,7 @@ function digestFor(request, template, config) {
       locale: request.locale,
       languagePolicyVersion: request.languagePolicyVersion || null,
       responseFlowVersion: config.flowVersion,
+      ...(request.channel === "telegram" ? { channel: request.channel, conversationId: request.conversationId, normalizedTurnId: request.normalizedTurnId } : {}),
     }))
     .digest("hex");
 }
@@ -143,6 +144,7 @@ export function createCustomerResponseRequest({
   locale,
   languagePolicyResult,
   normalizedTurnId,
+  channel = "whatsapp",
   responseRequestId = randomUUID(),
   createdAt = new Date().toISOString(),
 } = {}) {
@@ -168,7 +170,7 @@ export function createCustomerResponseRequest({
     directive,
     locale: resolvedLocale,
     ...(languagePolicyVersion ? { languagePolicyVersion } : {}),
-    channel: "whatsapp",
+    channel,
     createdAt,
   });
 }
@@ -218,7 +220,7 @@ export function createCustomerResponseFlow({ config = { enabled: false }, enqueu
       conversationId: request.conversationId,
       ...(request.normalizedTurnId ? { normalizedTurnId: request.normalizedTurnId } : {}),
       idempotencyKey,
-      channel: "whatsapp",
+      channel: request.channel,
       content: { type: "text", text: rendered.text },
       provenance: {
         workflowType: request.workflowType,
@@ -281,4 +283,5 @@ export const customerResponseFlowMetadata = Object.freeze({
   deterministic: true,
   modelProvider: "none",
   channel: "whatsapp",
+  channels: Object.freeze(["whatsapp", "telegram"]),
 });

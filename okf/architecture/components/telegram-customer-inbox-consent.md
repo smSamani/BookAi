@@ -7,7 +7,7 @@ status: draft
 tags: [architecture, backend, messaging, telegram, consent, privacy]
 generated:
   by: openai/gpt-6.2
-  at: 2026-12-05T09:35:00Z
+  at: 2026-12-05T09:44:00Z
 sources:
   - id: migration
     resource: ../../../server/db/migrations/0024_telegram_customer_consent.sql
@@ -38,7 +38,7 @@ sources:
     title: Actual disposable PostgreSQL and mock API scenarios
 ---
 
-The BookAi customer route POST /api/integrations/telegram/customer/webhook is disabled by default. It requires a separately configured customer bot, an explicitly injected fixture fetch, a positively validated TEST_DATABASE_URL and a supplied pool whose current schema is generated for testing. It cannot run in JSON, development/production-like or legacy WhatsApp customer mode. If the operator bot is enabled in that fixture, a separate injected operator transport is mandatory.
+The BookAi customer route POST /api/integrations/telegram/customer/webhook is disabled by default. It requires a separately configured customer bot, an explicitly injected fixture fetch, a positively validated TEST_DATABASE_URL and a supplied pool whose current schema is generated for testing. It cannot run in JSON, development/production-like or legacy WhatsApp customer mode. If the operator bot is enabled in that fixture, a separate injected operator transport is mandatory. External LangSmith tracing cannot be enabled in this fixture.
 
 Authenticated raw JSON bytes are bounded before processing; webhook events are durably deduplicated by opaque event ID and payload hash. Only a direct private human sender resolves a Telegram identity and conversation. The recoverable recipient uses the existing AES-GCM identity/channel-associated envelope. The stable bot scope must match the adapter before dispatch; unconfigured channels are deferred rather than routed through a different transport.
 
@@ -46,4 +46,4 @@ The consent repository stores pending/granted/withdrawn state and immutable comm
 
 Post-consent inbound messages carry the current consent epoch. Customer Outbox messages must carry the same epoch in canonical metadata, verified with active conversation and consent in the PostgreSQL submission-start transaction; the pending, exact notice is the only exception. An already-submitted send may complete after withdrawal or pause; it cannot be unsent and ambiguous results are not automatically retried. Old response epochs cannot send after a later opt-in. Future agent consumption MUST compare every persisted source message's epoch with the current trusted grant before routing or side effects.
 
-This milestone implements a real isolated database/HTTP/mocked delivery path; no live customer bot, no production consumer, no automatic booking or status routing, and no claim that legacy escalation delivery has yet been adapted to Telegram.
+This milestone implements a real isolated database/HTTP/mocked delivery path; no live customer bot, no production consumer, no automatic booking or status routing. The subsequent response adaptation derives original consent from all persisted source-turn memberships for both fixed responses and independently accepted operator answers; cross-customer or stale consent does not enqueue.

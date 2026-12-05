@@ -6,8 +6,8 @@ resource: ../../../server/services/escalationAnswerDeliveryService.js
 tags: [architecture, component, escalation, whatsapp, outbox, postgres, security, phase-7]
 status: stable
 generated:
-  by: openai-codex/gpt-5
-  at: 2026-08-11T14:34:38Z
+  by: openai/gpt-6.2
+  at: 2026-12-05T09:44:00Z
 sources:
   - id: delivery-doc
     resource: ../../../docs/architecture/escalation-customer-answer-delivery.md
@@ -71,3 +71,7 @@ P7-T07 now reads reused-ticket state and reports pending or answer-delivery-in-p
 mutating the ticket or creating duplicate delivery work. P7-T08 owns reminder/expiry/business-hours policy,
 and P7-T09 owns the read-only dashboard/AI Operations queue API foundation. Global Agent routing, live customer activation, and live
 provider delivery remain separate operational decisions.
+
+## BookAi customer channel adaptation
+
+BookAi accepted operator answers keep the existing exact operator correlation and ticket state machine. The background scheduler determines customer delivery channel from trusted identity; Telegram requires the original ticket source turn to match the current consent grant. A stale or cross-customer grant cannot enqueue; durable Outbox authorization rechecks at submission. The mock scenario delivered once to the correct customer bot, not the operator chat.
