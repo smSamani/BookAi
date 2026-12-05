@@ -22,9 +22,10 @@ export function createBookAiTurnRouter({ model, modelName, loadEligibility, clas
     config: { ...classifierConfig, enabled: true, modelEnabled: true },
     provider,
   });
+  const localClassifier=createIntentClassifier({config:{...classifierConfig,enabled:true,modelEnabled:false}});
   return Object.freeze({
     version: BOOKAI_AGENTS_SDK_VERSION,
-    async route({ normalizedTurn, abortSignal } = {}) {
+    async route({ normalizedTurn, abortSignal, allowModel = true } = {}) {
       const turn = normalizedTurnSchema.parse(normalizedTurn);
       let record;
       try { record = await loadEligibility({ conversationId: turn.conversationId, normalizedTurnId: turn.id }); }
@@ -36,7 +37,7 @@ export function createBookAiTurnRouter({ model, modelName, loadEligibility, clas
       if (!eligibility.data.automationAllowed) return Object.freeze({ route: "blocked", reason: "human_oversight" });
       if (!eligibility.data.consentGranted) return Object.freeze({ route: "blocked", reason: "consent_required" });
       if (abortSignal?.aborted) return Object.freeze({ route: "blocked", reason: "cancelled" });
-      const classification = intentClassifierResultSchema.parse(await classifier.classify(turn, { abortSignal }));
+      const classification = intentClassifierResultSchema.parse(await (allowModel===true?classifier:localClassifier).classify(turn, { abortSignal }));
       return Object.freeze({
         route: classification.requiresClarification ? "unknown" : classification.intent,
         classification,

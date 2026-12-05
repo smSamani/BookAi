@@ -110,3 +110,24 @@ NODE_USE_ENV_PROXY=1 npm run demo:fixture -- --telegram-test
 ```
 
 The harness requires the canonical fixed owner-private path, verifies the expected bot identity with getMe, and refuses to change or use an existing webhook. It prints a fresh high-entropy pairing command for the tester to send to the bot. Only that one paired direct human private chat can be persisted or receive messages. Telegram bot-wide getUpdates necessarily receives and acknowledges other pending updates while discarding their content without storing/logging it; use only a dedicated empty test bot. The code does not clear a webhook, send unsolicited messages, process attachments or access another chat. Outbound transport permits only sendMessage to the paired chat; actual token stays in the harness, and a synthetic token with the verified bot ID stays in the app. The existing durable ingress, consent notice and /consent, review, exact Core authorization and Outbox remain authoritative. No automatic provider send retry. Use fictional repair details only (e.g. iPhone 15 screen repair for pickup in 34000, name Fixture Customer and phone +900000000000); /stop withdraws consent. The session expires after 45 minutes, or Ctrl+C aborts the transport and cleans only its generated schema and queue namespace. Restart requires fresh pairing. Rotate the dedicated token after testing if appropriate and remove the private token file when no longer needed.
+
+## Explicit Gemini synthetic conversation test
+
+For a separately owner-authorized single private test, use the rolling Google model aliases
+`gemini-flash-lite-latest` (intent routing) and `gemini-flash-latest` (bounded conversational reply selection).
+See [Google model aliases](https://developers.googleblog.com/en/continuing-to-bring-you-our-latest-models-with-an-improved-gemini-2-5-flash-and-flash-lite-release/), [rate limits](https://ai.google.dev/gemini-api/docs/rate-limits), [unpaid data terms](https://ai.google.dev/gemini-api/terms) and the [structured output reference](https://ai.google.dev/gemini-api/docs/structured-output).
+The latest aliases can change over time; startup checks current metadata, not quota entitlement.
+
+The owner supplies the three distinct authorized Gemini keys in hidden Terminal prompts at fixed private paths outside Git:
+
+```sh
+mkdir -p -m 700 /workspace/.bookai-test
+(umask 077; for i in 1 2 3; do read -rs -p "Gemini key $i: " k; printf '\n'; printf '%s' "$k" > "/workspace/.bookai-test/gemini-key-$i"; unset k; done)
+NODE_USE_ENV_PROXY=1 npm run demo:fixture -- --telegram-test --gemini-test
+```
+
+Use the same loopback test DB/Redis and private Telegram token as above. The process has a fresh generated schema and a separate real-Gemini disclosure before consent. Google free-tier input and output may be reviewed or used to improve services; **only fictional nonpersonal test text is permitted**. No real customer data, addresses, phone numbers, payment information, confidential content, media, chat identifiers, provider history, tracing, or tools are authorized; detected sensitive markers and contact-field turns skip external inference. These gates are not a general-purpose PII detector. Do not use the fixture with actual customers or in a jurisdiction where the free API client is not allowed.
+
+A single shared budget permits at most 24 generation attempts per session and 4 per rolling minute. Keys are standby credentials only for a genuine invalid authentication response; there is **no 429/quota/permission/capacity key rotation** and no billing enablement or purchase. Rate limit errors cause cooldown honoring Retry-After; temporary provider failure causes a brief cooldown, then normal later requests may recover. No repeated uncertain request. Fixed, localized fallback conversations remain available when the model is unavailable. The native Gemini Model adapter runs inside the official OpenAI Agents SDK. The conversational selector chooses a safe greeting, thanks, clarification or fallback in English, Turkish, Persian or Finglish. The approved words are rendered by the application and durably enqueued; the model cannot create bookings or generate arbitrary authoritative customer statements. Domain booking/status/repair responses remain deterministic English/Turkish and their existing extraction/confirmation constraints apply; full natural Persian/Finglish booking extraction or free-text domain dialogue is not yet delivered.
+
+The test mode ends after 45 minutes or Ctrl+C, aborts both live transports and cleans only the generated resources. Default mock modes do not access any Gemini key or API.

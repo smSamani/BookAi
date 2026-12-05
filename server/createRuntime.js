@@ -322,8 +322,10 @@ export function createJsonRuntime({ env = process.env, config = resolveRuntimeCo
   });
 }
 
-export async function createRuntime({ env = process.env, driver, pool: suppliedPool, ownPool = !suppliedPool, telegramCustomerFetch, telegramAdminFetch } = {}) {
+export async function createRuntime({ env = process.env, driver, pool: suppliedPool, ownPool = !suppliedPool, telegramCustomerFetch, telegramAdminFetch, fixtureGeminiNotice=false } = {}) {
   const config = resolveRuntimeConfig({ env, driver });
+  if(fixtureGeminiNotice!==false&&fixtureGeminiNotice!==true)throw new RuntimeReadinessError("Invalid fixture notice mode.");
+  if(fixtureGeminiNotice&&(!config.telegramCustomer.enabled||config.mediaProcessing.enabled))throw new RuntimeReadinessError("Gemini notice requires a text-only customer fixture.");
   if (config.telegramCustomer.enabled) {
     if (config.telegram.enabled && typeof telegramAdminFetch !== "function") {
       throw new RuntimeReadinessError("Operator Telegram requires a separate injected fixture fetch in customer fixture mode.");
@@ -335,6 +337,10 @@ export async function createRuntime({ env = process.env, driver, pool: suppliedP
       const check = await suppliedPool.query("SELECT current_database() AS database, current_schema() AS schema");
       if (check.rows[0]?.database !== config.databaseConfig.databaseName) throw new Error("Test database mismatch");
       assertGeneratedTestSchema(check.rows[0].schema);
+      if(fixtureGeminiNotice){
+        const existing=await suppliedPool.query("SELECT EXISTS (SELECT 1 FROM telegram_customer_consents) AS has_consent");
+        if(existing.rows[0]?.has_consent!==false)throw new Error("Gemini fixture requires fresh consent schema.");
+      }
     } catch {
       throw new RuntimeReadinessError("Telegram customer transport requires a verified isolated test schema.");
     }
@@ -541,7 +547,7 @@ export async function createRuntime({ env = process.env, driver, pool: suppliedP
       mediaProcessing: { service: mediaProcessing, runtime: mediaRuntime },
     });
     const telegramCustomerIngress = config.telegramCustomer.enabled
-      ? createTelegramCustomerIngressService({ pool, adapter: telegramCustomerAdapter, recipientTargetProtector, conversationProcessing, turnAssembly, mediaHandleProtector:telegramMediaProtector, mediaProcessing:{service:mediaProcessing,runtime:mediaRuntime} })
+      ? createTelegramCustomerIngressService({ pool, adapter: telegramCustomerAdapter, recipientTargetProtector, conversationProcessing, turnAssembly, mediaHandleProtector:telegramMediaProtector, mediaProcessing:{service:mediaProcessing,runtime:mediaRuntime},fixtureGeminiNotice })
       : createUnavailableTelegramCustomerIngressService();
     outboxDispatcher = createOutboxDispatcher({
       config: config.outboxDispatcher,
@@ -588,13 +594,15 @@ export async function createRuntime({ env = process.env, driver, pool: suppliedP
       services,
       checkReadiness,
       // Explicit programmatic fixture opt-in, never environment-only or an HTTP control.
-      async startBookAiFixture({model,gateway,knowledgeGateway,approvedGuidanceResolver,intervalMs,batchSize}={}) {
+      async startBookAiFixture({model,modelName,gateway,knowledgeGateway,approvedGuidanceResolver,dialogueProvider,classifierConfig,intervalMs,batchSize}={}) {
         if(runtimeClosed) throw new RuntimeReadinessError("Runtime is closed.");
         if(!config.telegramCustomer.enabled || !config.turnAssembly.enabled || !config.outboxDispatcher.enabled) {
           throw new RuntimeReadinessError("BookAi fixture requires isolated customer Telegram, turn assembly and Outbox configuration.");
         }
         if(bookAiFixtureWorker) throw new RuntimeReadinessError("BookAi fixture worker already started.");
-        const processor=createBookAiTurnProcessor({pool,repositories,model,gateway,knowledgeGateway,approvedGuidanceResolver,
+        if((model?.providerKind==="gemini-fixture"||dialogueProvider?.requiresGeminiDisclosure)&&!fixtureGeminiNotice)
+          throw new RuntimeReadinessError("Gemini requires the explicit synthetic disclosure.");
+        const processor=createBookAiTurnProcessor({pool,repositories,model,modelName,gateway,knowledgeGateway,approvedGuidanceResolver,dialogueProvider,classifierConfig,requireGeminiDisclosure:fixtureGeminiNotice,
           customerResponseOutbox,conversationLanguage,ticketDeduplication,escalation,logger:console});
         bookAiFixtureWorker=createBookAiFixtureWorker({processor,intervalMs,batchSize});
         bookAiFixtureWorker.start();

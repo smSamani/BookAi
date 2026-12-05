@@ -1,3 +1,4 @@
+import { renderConversationReply } from "../../../shared/contracts/conversationReply.js";
 import { parseKnowledgeContent } from "../../../shared/contracts/knowledge.js";
 import { customerResponseSafeVariablesSchema } from "../../../shared/contracts/customerResponse.js";
 import { CustomerResponseError } from "./errors.js";
@@ -144,7 +145,9 @@ function statusLastUpdated(value, locale) {
 
 export async function projectCustomerResponseVariables({ workflowType, directive, locale, template, approvedGuidanceResolver, config }) {
   const variables = {};
-  if (workflowType === "booking") {
+  if (workflowType === "conversation") {
+    variables.dialogueText=renderConversationReply(directive);
+  } else if (workflowType === "booking") {
     if (directive.action === "ASK_DEVICE_DISAMBIGUATION") {
       variables.candidateLabels = listLabels(directive.deviceCandidates?.map((candidate) => candidate.displayName), { fallback: "1. Please describe the device.", max: config.maxChoices });
     } else if (directive.action === "ASK_ISSUE") {

@@ -30,7 +30,7 @@ const LABEL_KEYS = new Set([
   "status",
   "direction",
 ]);
-const SAFE_WORKFLOW = new Set(["booking", "status", "repair_guidance", "escalation_follow_up", "unknown"]);
+const SAFE_WORKFLOW = new Set(["booking", "status", "repair_guidance", "escalation_follow_up", "conversation", "unknown"]);
 const SAFE_OUTCOMES = new Set(["success", "failed", "rejected", "unknown", "completed", "unavailable"]);
 
 function deepFreeze(value) {

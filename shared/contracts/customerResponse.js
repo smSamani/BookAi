@@ -6,10 +6,11 @@ import { statusDirectiveSchema, STATUS_NEXT_ACTIONS } from "./statusConversation
 import { repairGuidanceDirectiveSchema, REPAIR_GUIDANCE_NEXT_ACTIONS } from "./repairGuidance.js";
 import { CUSTOMER_LANGUAGE_POLICY_VERSION, languagePolicyResultSchema } from "./customerLanguage.js";
 import { escalationFollowUpDirectiveSchema, ESCALATION_FOLLOW_UP_RESPONSE_KEYS } from "./escalationFollowUp.js";
+import { conversationReplyDirectiveSchema,CONVERSATION_REPLY_ACTIONS } from "./conversationReply.js";
 
 export const CUSTOMER_RESPONSE_FLOW_VERSION = "customer-response-flow-v1";
 export const CUSTOMER_RESPONSE_TEMPLATE_VERSION = "v1";
-export const CUSTOMER_RESPONSE_WORKFLOW_TYPES = Object.freeze(["booking", "status", "repair_guidance", "escalation_follow_up"]);
+export const CUSTOMER_RESPONSE_WORKFLOW_TYPES = Object.freeze(["booking", "status", "repair_guidance", "escalation_follow_up", "conversation"]);
 export const CUSTOMER_RESPONSE_CHANNELS = Object.freeze(["whatsapp", "telegram"]);
 export const CUSTOMER_RESPONSE_STATUSES = Object.freeze(["queued", "existing"]);
 export const CUSTOMER_RESPONSE_INTERACTIVE_CAPABILITIES = Object.freeze(["none", "numbered_text"]);
@@ -29,6 +30,7 @@ export const customerResponseDirectiveSchema = z.union([
   statusDirectiveSchema,
   repairGuidanceDirectiveSchema,
   escalationFollowUpDirectiveSchema,
+  conversationReplyDirectiveSchema,
 ]);
 
 export const customerResponseSafeChoiceSchema = z.strictObject({
@@ -109,6 +111,7 @@ export const customerResponseSafeVariablesSchema = z.strictObject({
   approvedGuidanceText: z.string().trim().min(1).max(3_600).optional(),
   approvedSafetyText: z.string().trim().min(1).max(3_600).optional(),
   approvedNextStep: z.string().trim().min(1).max(240).optional(),
+  dialogueText: z.string().trim().min(1).max(600).optional(),
 }).superRefine((value, context) => {
   const serialized = JSON.stringify(value);
   if (serialized.includes("__proto__") || serialized.includes("constructor")) {
@@ -154,7 +157,7 @@ export function validateCustomerResponseRequest(value) {
       ? statusDirectiveSchema.parse(parsed.directive)
       : parsed.workflowType === "repair_guidance"
         ? repairGuidanceDirectiveSchema.parse(parsed.directive)
-        : escalationFollowUpDirectiveSchema.parse(parsed.directive);
+        : parsed.workflowType === "conversation" ? conversationReplyDirectiveSchema.parse(parsed.directive) : escalationFollowUpDirectiveSchema.parse(parsed.directive);
   const expectedWorkflowId = parsed.workflowType === "escalation_follow_up" ? expected.ticketId : expected.workflowId;
   const expectedWorkflowVersion = parsed.workflowType === "escalation_follow_up" ? expected.stateVersion : expected.version;
   if (expectedWorkflowId !== parsed.workflowId || expected.conversationId !== parsed.conversationId) {
@@ -191,6 +194,7 @@ export const CUSTOMER_RESPONSE_DIRECTIVES = Object.freeze({
   status: Object.freeze([...STATUS_NEXT_ACTIONS]),
   repair_guidance: Object.freeze([...REPAIR_GUIDANCE_NEXT_ACTIONS]),
   escalation_follow_up: Object.freeze([...ESCALATION_FOLLOW_UP_RESPONSE_KEYS]),
+  conversation: CONVERSATION_REPLY_ACTIONS,
 });
 
 export { CUSTOMER_LANGUAGE_POLICY_VERSION, KNOWLEDGE_LOCALES, knowledgeContentSchema, serviceMethodSchema };

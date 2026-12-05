@@ -142,7 +142,7 @@ describe("P6-T07 language policy contracts", () => {
 
 describe("P6-T07 localized template parity", () => {
   test("has a complete and immutable EN/TR registry", () => {
-    assert.deepEqual(CUSTOMER_RESPONSE_TEMPLATE_PARITY.templateCountByLocale, { en: 43, tr: 43 });
+    assert.deepEqual(CUSTOMER_RESPONSE_TEMPLATE_PARITY.templateCountByLocale, { en: 44, tr: 44 });
     assert.deepEqual(CUSTOMER_RESPONSE_TEMPLATE_PARITY.missing, { en: [], tr: [] });
     assert.deepEqual(CUSTOMER_RESPONSE_TEMPLATE_PARITY.mismatches, []);
     assert.equal(getCustomerResponseTemplate("booking", "ASK_DEVICE", "en").locale, "en");

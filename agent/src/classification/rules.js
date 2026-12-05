@@ -126,7 +126,7 @@ export function classifyWithRules(input) {
   const hasOnlyGenerated = input.orderedContent.some((item) => item.generated && item.content)
     && input.orderedContent.filter((item) => item.content).every((item) => item.generated);
   if (hasOnlyGenerated) return decision("unknown", 0.15, ["CONTENT_UNUSABLE"], input, true);
-  if (!/[a-z0-9çğıöşü]/i.test(text)) return decision("unknown", 0.05, ["MALFORMED_INPUT"], input, true);
+  if (!/[\p{L}\p{N}]/u.test(text)) return decision("unknown", 0.05, ["MALFORMED_INPUT"], input, true);
   if (text.trim().split(/\s+/).length <= 3 || /^(?:hello|hi|hey|thanks|thank you|okay|ok|screen|maybe)\b/i.test(text.trim())) {
     return decision("unknown", 0.10, ["INSUFFICIENT_SIGNAL"], input, true);
   }

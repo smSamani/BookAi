@@ -128,6 +128,77 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
     return { ...fixture, turnId, message };
   }
 
+  it("requires explicit Gemini fixture disclosure and delivers a bounded dialogue reply through the durable Outbox", {timeout:30000}, async()=>{
+    const runtimeEnv={...env,NODE_ENV:"test",PERSISTENCE_DRIVER:"postgres",TEST_DATABASE_URL:process.env.TEST_DATABASE_URL,
+      DATABASE_SSL:"disable",MESSAGING_IDENTITY_ENCRYPTION_KEY:Buffer.alloc(32,17).toString("base64")};
+    const runtime=await createRuntime({env:runtimeEnv,pool:database.pool,ownPool:false,fixtureGeminiNotice:true,
+      telegramCustomerFetch:async()=>{throw new Error("No external provider");}});
+    try{
+      ingress=runtime.services.telegramCustomerIngress;
+      await send(200001,1,1,"/start");
+      const a=await noticeFor(200001);
+      assert.equal((await dispatcher.process(a.consent.noticeOutboxId)).outcome,"sent");
+      assert.match(sends.at(-1).text,/Google Gemini/);
+      assert.match(sends.at(-1).text,/Fictional test text/);
+      await send(200001,3,2,"Ignored before consent");
+      assert.equal((await repos.messageRepository.listMessagesForConversation(a.conversation.id)).filter(m=>m.direction==="inbound").length,0);
+      await send(200001,4,3,"/consent");
+      await send(200001,5,4,"salam khoobid?");
+      const message=(await repos.messageRepository.listMessagesForConversation(a.conversation.id)).find(m=>m.direction==="inbound");
+      const turnId=await seedTurn(a.conversation.id,[message]);
+      let modelCalls=0,dialogueCalls=0,toolCalls=0;
+      const model={async getResponse(){
+        modelCalls++;return {usage:new Usage({requests:1,inputTokens:5,outputTokens:2,totalTokens:7}),
+          output:[{type:"message",role:"assistant",status:"completed",content:[{type:"output_text",text:JSON.stringify({intent:"unknown",confidence:0.5})}]}]};
+      },async *getStreamedResponse(){throw new Error("No stream");}};
+      const processor=createBookAiTurnProcessor({pool:database.pool,repositories:repos,model,
+        gateway:{async invoke(){toolCalls++;throw new Error("No tools");}},
+        knowledgeGateway:{async getApprovedGuidance(){throw new Error("No knowledge provider");}},
+        requireGeminiDisclosure:true,dialogueProvider:{async choose({allowModel}){assert.equal(allowModel,true);dialogueCalls++;return {kind:"greeting",language:"fa-Latn"};}},
+        customerResponseOutbox:runtime.services.customerResponseOutbox,conversationLanguage:runtime.services.conversationLanguage,
+        ticketDeduplication:runtime.services.ticketDeduplication,escalation:runtime.services.escalation});
+      assert.deepEqual(await processor.processReadyTurn(turnId),{outcome:"completed",route:"conversation"});
+      const run=(await database.pool.query("SELECT workflow_type,directive,outbox_message_id FROM local_agent_runs WHERE source_turn_id=$1",[turnId])).rows[0];
+      assert.equal(run.workflow_type,"conversation");assert.equal(run.directive,"CONVERSATION_REPLY");
+      assert.equal((await dispatcher.process(run.outbox_message_id)).outcome,"sent");
+      assert.match(sends.at(-1).text,/^Salam/);
+      assert.equal(await processor.processReadyTurn(turnId).then(x=>x.outcome),"noop");
+      assert.equal(modelCalls,1);assert.equal(dialogueCalls,1);assert.equal(toolCalls,0);
+      assert.equal(Number((await database.pool.query("SELECT count(*) FROM bookings")).rows[0].count),0);
+      await assert.rejects(createRuntime({env:runtimeEnv,pool:database.pool,ownPool:false,fixtureGeminiNotice:true,
+        telegramCustomerFetch:async()=>{throw new Error("No external provider");}}));
+    }finally{await runtime.close();}
+  });
+
+  it("does not use a Gemini model based on ordinary fixture consent alone", {timeout:30000}, async()=>{
+    const runtimeEnv={...env,NODE_ENV:"test",PERSISTENCE_DRIVER:"postgres",TEST_DATABASE_URL:process.env.TEST_DATABASE_URL,
+      DATABASE_SSL:"disable",MESSAGING_IDENTITY_ENCRYPTION_KEY:Buffer.alloc(32,17).toString("base64")};
+    const runtime=await createRuntime({env:runtimeEnv,pool:database.pool,ownPool:false,
+      telegramCustomerFetch:async()=>{throw new Error("No external provider");}});
+    try{
+      ingress=runtime.services.telegramCustomerIngress;
+      await send(200001,1,1,"/start");const a=await noticeFor(200001);
+      await dispatcher.process(a.consent.noticeOutboxId);
+      await send(200001,3,2,"/consent");
+      await send(200001,4,3,"salam khoobid?");
+      const message=(await repos.messageRepository.listMessagesForConversation(a.conversation.id)).find(m=>m.direction==="inbound");
+      const turnId=await seedTurn(a.conversation.id,[message]);
+      let external=0,localReplies=0;
+      const model={providerKind:"gemini-fixture",async getResponse(){external++;throw new Error("Must not call Gemini");},async *getStreamedResponse(){throw new Error("No stream");}};
+      const dependencies={pool:database.pool,repositories:repos,model,
+        gateway:{async invoke(){throw new Error("No tools");}},knowledgeGateway:{async getApprovedGuidance(){throw new Error("No knowledge provider");}},
+        dialogueProvider:{requiresGeminiDisclosure:true,async choose({allowModel}){assert.equal(allowModel,false);localReplies++;return {kind:"greeting",language:"fa-Latn"};}},
+        customerResponseOutbox:runtime.services.customerResponseOutbox,conversationLanguage:runtime.services.conversationLanguage,
+        ticketDeduplication:runtime.services.ticketDeduplication,escalation:runtime.services.escalation};
+      assert.throws(()=>createBookAiTurnProcessor(dependencies),/exact disclosure mode/);
+      const processor=createBookAiTurnProcessor({...dependencies,requireGeminiDisclosure:true});
+      assert.deepEqual(await processor.processReadyTurn(turnId),{outcome:"completed",route:"conversation"});
+      assert.equal(external,0);assert.equal(localReplies,1);
+      const run=(await database.pool.query("SELECT outbox_message_id FROM local_agent_runs WHERE source_turn_id=$1",[turnId])).rows[0];
+      assert.equal((await dispatcher.process(run.outbox_message_id)).outcome,"sent");
+    }finally{await runtime.close();}
+  });
+
   it("runs the SDK-routed durable customer workflow with a real fixture Core API", {timeout: 30000}, async () => {
     const a = await grantAndTurn();
     const runtimeEnv = {

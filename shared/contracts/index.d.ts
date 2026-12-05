@@ -680,7 +680,7 @@ export declare const publicStatusRequestSchema: z.ZodType<PublicStatusRequest>;
 export declare const publicStatusResultSchema: z.ZodType<PublicStatusResult>;
 export declare const agentToolResultSchema: z.ZodType<AgentToolResult<unknown>>;
 
-export type CustomerResponseWorkflowType = "booking" | "status" | "repair_guidance" | "escalation_follow_up";
+export type CustomerResponseWorkflowType = "booking" | "status" | "repair_guidance" | "escalation_follow_up" | "conversation";
 export type CustomerResponseChannel = "whatsapp" | "telegram";
 export type CustomerResponseStatus = "queued" | "existing";
 export type CustomerResponseInteractiveCapability = "none" | "numbered_text";
@@ -800,6 +800,7 @@ export interface CustomerResponseSafeVariables {
   approvedGuidanceText?: string;
   approvedSafetyText?: string;
   approvedNextStep?: string;
+  dialogueText?: string;
 }
 
 export interface CustomerResponseResult {

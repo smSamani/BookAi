@@ -1,3 +1,4 @@
+import { GEMINI_FIXTURE_NOTICE,GEMINI_FIXTURE_NOTICE_VARIANT } from "../../shared/contracts/geminiFixtureNotice.js";
 import { createHash, randomUUID } from "node:crypto";
 import { TextDecoder } from "node:util";
 import { withTransaction } from "../db/transaction.js";
@@ -18,16 +19,16 @@ function timestamp(clock) {
   return date.toISOString();
 }
 
-async function queueNotice(repos, { conversationId, identityId, eventId, at }) {
+async function queueNotice(repos, { conversationId, identityId, eventId, at, notice=NOTICE }) {
   const message = await repos.messageRepository.createMessage({
     conversationId, channel: CHANNEL, direction: "outbound", contentType: "text",
-    senderType: "system", recipientChannelIdentityId: identityId, body: NOTICE, sanitizedText: NOTICE,
-    metadata: { control: "consent_notice", version: TELEGRAM_CONSENT_NOTICE_VERSION },
+    senderType: "system", recipientChannelIdentityId: identityId, body: notice, sanitizedText: notice,
+    metadata: { control: "consent_notice", version: TELEGRAM_CONSENT_NOTICE_VERSION, ...(notice===GEMINI_FIXTURE_NOTICE?{fixtureProvider:GEMINI_FIXTURE_NOTICE_VARIANT}:{}) },
     status: "queued", createdAt: at, updatedAt: at,
   });
   const result = await repos.outboxRepository.createOutboxMessage({
     id: randomUUID(), conversationId, channel: CHANNEL, recipientIdentityId: identityId,
-    messageId: message.id, content: { type: "text", text: NOTICE },
+    messageId: message.id, content: { type: "text", text: notice },
     idempotencyKey: `telegram-consent-notice:${eventId}`, createdAt: at, updatedAt: at,
   });
   if (!result.created) throw repositoryConflict("Consent notice was already created.");
@@ -37,7 +38,7 @@ async function queueNotice(repos, { conversationId, identityId, eventId, at }) {
 /** Persist-first and no transport side effects. Raw webhook replies contain only
  * safe acknowledgement flags. A later worker owns all sends. */
 export function createTelegramCustomerIngressService({ pool, adapter, recipientTargetProtector,
-  conversationProcessing, turnAssembly, mediaProcessing, mediaHandleProtector, clock = () => Date.now(), logger } = {}) {
+  conversationProcessing, turnAssembly, mediaProcessing, mediaHandleProtector, clock = () => Date.now(), logger, fixtureGeminiNotice=false } = {}) {
   if (!pool?.connect || !adapter?.acceptWebhook || !recipientTargetProtector?.protect) {
     throw new TypeError("PostgreSQL, authenticated customer adapter and recipient protector are required.");
   }
@@ -100,7 +101,7 @@ export function createTelegramCustomerIngressService({ pool, adapter, recipientT
       const restartFailedNotice=priorNotice&&priorNotice.recipientIdentityId===identity.id&&priorNotice.channel===CHANNEL&&["failed","dead_letter"].includes(priorNotice.status);
       if ((!consent || consent.status === "withdrawn" && command === "start" || consent.noticeVersion !== TELEGRAM_CONSENT_NOTICE_VERSION || restartFailedNotice)
         && conversation.status === "active") {
-        const noticeOutboxId = await queueNotice(repos, { conversationId: conversation.id, identityId: identity.id, eventId, at });
+        const noticeOutboxId = await queueNotice(repos, { conversationId: conversation.id, identityId: identity.id, eventId, at, notice:fixtureGeminiNotice?GEMINI_FIXTURE_NOTICE:NOTICE });
         consent = await consentRepo.record({ identityId: identity.id, status: "pending", noticeOutboxId,
           sequence, inboundEventId: eventId, command: ["text","media"].includes(command) ? "notice" : command, at });
         // Superseded notice/consent epochs cannot retain fetchable media handles.

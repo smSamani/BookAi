@@ -1,3 +1,4 @@
+import { conversationReplyDirectiveSchema } from "../../../shared/contracts/conversationReply.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
   CUSTOMER_RESPONSE_FLOW_VERSION,
@@ -21,6 +22,7 @@ const ACTIONS = Object.freeze({
   status: new Set(STATUS_NEXT_ACTIONS),
   repair_guidance: new Set(REPAIR_GUIDANCE_NEXT_ACTIONS),
   escalation_follow_up: new Set(ESCALATION_FOLLOW_UP_RESPONSE_KEYS),
+  conversation: new Set(["CONVERSATION_REPLY"]),
 });
 
 function stableJson(value) {
@@ -58,7 +60,7 @@ function safeDirective(request) {
       ? statusDirectiveSchema.parse(request.directive)
       : request.workflowType === "repair_guidance"
         ? repairGuidanceDirectiveSchema.parse(request.directive)
-        : escalationFollowUpDirectiveSchema.parse(request.directive);
+        : request.workflowType === "conversation" ? conversationReplyDirectiveSchema.parse(request.directive) : escalationFollowUpDirectiveSchema.parse(request.directive);
   const responseDirective = request.workflowType === "escalation_follow_up" ? parsed.responseKey : parsed.action;
   if (!ACTIONS[request.workflowType].has(responseDirective)) {
     throw new CustomerResponseError("CUSTOMER_RESPONSE_DIRECTIVE_NOT_ALLOWED", "The workflow directive is not approved for customer response.", { category: "authorization" });

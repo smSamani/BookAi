@@ -1,3 +1,4 @@
+import { GEMINI_FIXTURE_NOTICE,GEMINI_FIXTURE_NOTICE_VARIANT } from "../../shared/contracts/geminiFixtureNotice.js";
 import { z } from "zod";
 import { idempotencyKeySchema, isoTimestamp } from "../../shared/contracts/common.js";
 import { BOOKING_DRAFT_DEFAULT_INACTIVITY_TTL_MS } from "../config/bookingDraft.js";
@@ -8,6 +9,7 @@ import { normalizedTurnSchema } from "../../shared/contracts/multimodal.js";
 import { bookingWorkflowStateSchema, bookingDirectiveSchema } from "../../shared/contracts/bookingConversation.js";
 import { statusWorkflowStateSchema, statusDirectiveSchema } from "../../shared/contracts/statusConversation.js";
 import { repairGuidanceStateSchema, repairGuidanceDirectiveSchema } from "../../shared/contracts/repairGuidance.js";
+import { conversationReplyDirectiveSchema } from "../../shared/contracts/conversationReply.js";
 import { createEscalationFollowUpDirective, escalationFollowUpDirectiveSchema } from "../../shared/contracts/escalationFollowUp.js";
 import { projectBookingTurn, extractBookingInput, selectDeviceFromText, selectIssuesFromText } from "../../agent/src/booking/input.js";
 import { extractStatusInput } from "../../agent/src/status/input.js";
@@ -49,7 +51,7 @@ const bookingAuthorizationSchema=z.strictObject({
 });
 const resultSchema = z.discriminatedUnion("type", [
   ...Object.entries({ booking:bookingDirectiveSchema, status:statusDirectiveSchema, repair_guidance:repairGuidanceDirectiveSchema,
-    escalation_follow_up:escalationFollowUpDirectiveSchema }).map(([type,directive]) => z.strictObject({
+    escalation_follow_up:escalationFollowUpDirectiveSchema,conversation:conversationReplyDirectiveSchema }).map(([type,directive]) => z.strictObject({
       type:z.literal(type), workflowId:z.string().uuid(), workflowVersion:z.number().int().nonnegative(), directive,
     })),
   z.strictObject({type:z.literal("no_response")}),
@@ -84,7 +86,7 @@ const HARD_POLICY = new Set(["SECURITY_BOUNDARY", "PROMPT_INJECTION", "CONTENT_U
 /** Fixture-only persisted customer-turn consumption. The SDK decides routing,
  * deterministic application functions execute authority-bearing workflows. */
 export function createBookAiTurnProcessor({ pool, repositories, model, modelName, gateway, knowledgeGateway,
-  customerResponseOutbox, conversationLanguage, ticketDeduplication, escalation, approvedGuidanceResolver,
+  customerResponseOutbox, conversationLanguage, ticketDeduplication, escalation, approvedGuidanceResolver, dialogueProvider, classifierConfig, requireGeminiDisclosure=false,
   clock = () => new Date(), logger } = {}) {
   // The real configured gateway exposes its deadline; custom fixture
   // mocks remain bounded by their test harness. Keep the 12s competing
@@ -96,12 +98,37 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
     || !conversationLanguage?.resolveForTurn || !ticketDeduplication?.process || !escalation?.getTicket) {
     throw new TypeError("Explicit fixture model, typed gateways and durable BookAi services are required.");
   }
+  if((model?.providerKind==="gemini-fixture"||dialogueProvider?.requiresGeminiDisclosure)&&requireGeminiDisclosure!==true)
+    throw new TypeError("Gemini fixture model requires the exact disclosure mode.");
   // No model or tool gets the database executor.
   const grants = createPostgresTelegramConsentRepository({ executor: pool });
-  const router = createBookAiTurnRouter({ model, modelName, loadEligibility: async ({ conversationId, normalizedTurnId }) => {
+  const router = createBookAiTurnRouter({ model, modelName, classifierConfig, loadEligibility: async ({ conversationId, normalizedTurnId }) => {
     const grant = await grants.loadTurnGrant({ conversationId, normalizedTurnId });
     return { conversationId, consentGranted: Boolean(grant), automationAllowed: Boolean(grant) };
   } });
+
+  async function allowExternalModel(scope,grant,privateFieldPending){
+    if(!requireGeminiDisclosure)return true;
+    if(privateFieldPending)return false;
+    const current=await grants.loadTurnGrant(scope);
+    if(!sameGrant(current,grant))return false;
+    // Check the exact provider-specific notice and its accepted delivery,
+    // bound to the current grant, before each projected free-tier dispatch.
+    const proof=await pool.query(`SELECT EXISTS(
+      SELECT 1 FROM conversations c
+      JOIN telegram_customer_consents consent ON consent.identity_id=c.channel_identity_id
+      JOIN outbox_messages o ON o.id=consent.notice_outbox_id AND o.recipient_identity_id=consent.identity_id
+      JOIN messages m ON m.id=o.message_id
+      WHERE c.id=$1 AND c.status='active' AND c.automation_generation::text=$2
+        AND consent.status='granted' AND consent.last_command_sequence::text=$3
+        AND o.channel='telegram' AND o.status IN ('sent','delivered','read')
+        AND o.provider_message_sequence<consent.last_command_sequence AND m.channel='telegram'
+        AND m.direction='outbound' AND m.recipient_channel_identity_id=consent.identity_id
+        AND m.metadata_json->>'control'='consent_notice' AND m.metadata_json->>'fixtureProvider'=$4
+        AND m.body=$5 AND o.content_json->>'text'=$5) AS accepted`,
+      [scope.conversationId,grant.automationGeneration,grant.consentEpoch,GEMINI_FIXTURE_NOTICE_VARIANT,GEMINI_FIXTURE_NOTICE]);
+    return proof.rows[0]?.accepted===true;
+  }
 
   async function readStates(conversationId, grant, executor = pool) {
     const rows = await executor.query(
@@ -279,11 +306,14 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
       const policy=decision?.policy || (await conversationLanguage.resolveForTurn({conversationId:turn.conversationId,normalizedTurn:turn})).policy;
       turn=attachCustomerLanguageMetadata(turn,policy);
       const states = await readStates(turn.conversationId, grant);
+      const privateFieldPending=Boolean(requireGeminiDisclosure&&(
+        ["ASK_CUSTOMER_NAME","ASK_PHONE","ASK_EMAIL","ASK_POSTCODE","ASK_SCHEDULE"].includes(states.booking?.nextAction)||
+        states.status?.nextAction==="ASK_STATUS_VERIFICATION"));
       if (!decision) {
         const routing = held ? {route:"human_help",classification:intentClassifierResultSchema.parse({
           intent:"human_help",confidence:1,source:"rule",requiresClarification:false,reasonCodes:["BOOKING_REVIEW_REQUIRED"],
           classifierVersion:"intent-classifier-v1",policyVersion:"intent-policy-v1",
-        })} : await router.route({ normalizedTurn: turn });
+        })} : await router.route({ normalizedTurn: turn,allowModel:await allowExternalModel(scope,grant,privateFieldPending) });
         if (routing.route === "blocked") { await finish(lock, turnId, "failed", "consent_scope_blocked"); return { outcome: "blocked" }; }
         let type = routing.route;
         // Explicit rule-based intent switches and a human-help route win. Otherwise
@@ -345,8 +375,22 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
           await saveResult(turn,grant,checkpoint,result.state);
         } else {
           const ticket=await escalateIfNeeded();
-          if(!ticket) checkpoint={type:"no_response"};
-          else {
+          if(!ticket){
+            checkpoint={type:"no_response"};
+            const clarification=evaluateUnknownAnswerPolicy({conversationId:turn.conversationId,sourceTurnId:turn.id,
+              sourceWorkflowId:null,sourceRunId:null,intentClassification:decision.classification,workflowContext:null,language:policy.locale,
+              contentTrust:question?"customer_authored":"none",guidanceOutcome:null});
+            if(dialogueProvider && decision.type==="unknown" && clarification.action==="clarify" &&
+               question && !decision.classification.reasonCodes.some(code=>HARD_POLICY.has(code))){
+              const current=await grants.loadTurnGrant(scope);
+              if(!sameGrant(current,grant))throw new Error("Grant changed before conversation reply.");
+              const selected=await dialogueProvider.choose({text:question,policyLocale:policy.locale,
+                activeWorkflow:Object.keys(states).find(key=>!terminal[key].has(states[key].status))||null,allowModel:await allowExternalModel(scope,grant,privateFieldPending)});
+              const directive=conversationReplyDirectiveSchema.parse({action:"CONVERSATION_REPLY",conversationId:turn.conversationId,
+                workflowId:turn.id,version:1,...selected});
+              checkpoint={type:"conversation",workflowId:turn.id,workflowVersion:1,directive};
+            }
+          }else {
             const workflowId=ticket.ticketId,workflowVersion=ticket.stateVersion;
             checkpoint={type:"escalation_follow_up",workflowId,workflowVersion,directive:createEscalationFollowUpDirective({
               conversationId:turn.conversationId,ticketId:workflowId,ticketState:ticket.status,stateVersion:workflowVersion,locale:policy.locale})};
@@ -394,6 +438,11 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
       const response = createCustomerResponseFlow({ config: { enabled: true }, enqueue: customerResponseOutbox.enqueue, approvedGuidanceResolver,
         getCurrentWorkflowVersion: async ({ workflowType, workflowId: requestedId }) => {
           if (workflowType === "escalation_follow_up") return (await escalation.getTicket({ ticketId: requestedId, conversationId: turn.conversationId }))?.stateVersion;
+          if(workflowType==="conversation"){
+            const row=(await pool.query("SELECT bookai_result_json FROM normalized_turns WHERE id=$1 AND conversation_id=$2",[turn.id,turn.conversationId])).rows[0];
+            const current=resultSchema.safeParse(row?.bookai_result_json);
+            return requestedId===turn.id&&current.success&&current.data.type==="conversation"&&current.data.workflowId===requestedId?current.data.workflowVersion:null;
+          }
           const stored = (await readStates(turn.conversationId, grant))[workflowType];
           return stored?.workflowId === requestedId ? stored.version : null;
         } });

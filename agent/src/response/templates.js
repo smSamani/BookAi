@@ -32,6 +32,7 @@ function declaration({ key, workflowType, directive, locale, text, allowedVariab
 }
 
 const EN = Object.freeze({
+  conversation: Object.freeze({CONVERSATION_REPLY:["conversation.reply","{{dialogueText}}",["dialogueText"]]}),
   booking: Object.freeze({
     ASK_DEVICE: ["booking.ask-device", "What device do you need help with?"],
     ASK_DEVICE_DISAMBIGUATION: ["booking.ask-device-disambiguation", "Please choose one option:\n{{candidateLabels}}", ["candidateLabels"], "numbered_text"],
@@ -86,6 +87,7 @@ const EN = Object.freeze({
 });
 
 const TR = Object.freeze({
+  conversation: Object.freeze({CONVERSATION_REPLY:["conversation.reply","{{dialogueText}}",["dialogueText"]]}),
   booking: Object.freeze({
     ASK_DEVICE: ["booking.ask-device", "Hangi cihaz için yardım istiyorsunuz?"],
     ASK_DEVICE_DISAMBIGUATION: ["booking.ask-device-disambiguation", "Lütfen seçeneklerden birini seçin:\n{{candidateLabels}}", ["candidateLabels"], "numbered_text"],

@@ -5,7 +5,7 @@ const count = z.number().int().nonnegative();
 const safeCode = z.string().regex(/^[A-Za-z][A-Za-z0-9_.-]{0,79}$/);
 const generation = z.string().regex(/^(0|[1-9][0-9]{0,15})$/).refine(value => Number.isSafeInteger(Number(value)));
 const status = z.enum(["active","paused_for_human","blocked","closed"]);
-const workflowType = z.enum(["booking","status","repair_guidance","escalation_follow_up"]);
+const workflowType = z.enum(["booking","status","repair_guidance","escalation_follow_up","conversation"]);
 const failureKind=z.enum(["turn","outbox","media","escalation","operator_notification"]);
 const failureRevision=z.string().max(128).regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z:(failed|dead_letter):[a-z_]+$/);
 const counts = z.array(z.strictObject({state:safeCode,count})).max(20);

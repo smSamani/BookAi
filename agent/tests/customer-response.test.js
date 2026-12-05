@@ -150,7 +150,7 @@ describe("P5-T07 customer response configuration and registry", () => {
   });
 
   test("registers one immutable template for every approved directive and locale", () => {
-    assert.equal(listCustomerResponseTemplates().length, 86);
+    assert.equal(listCustomerResponseTemplates().length, 88);
     const template = getCustomerResponseTemplate("booking", "ASK_DEVICE", "en");
     assert.equal(template.version, "v1");
     assert.equal(Object.isFrozen(template), true);

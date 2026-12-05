@@ -1,3 +1,4 @@
+import { conversationReplyDirectiveSchema, renderConversationReply } from "../../shared/contracts/conversationReply.js";
 import { randomUUID } from "node:crypto";
 import { withTransaction } from "../db/transaction.js";
 import { createPostgresTelegramConsentRepository } from "../repositories/postgres/postgresTelegramConsentRepository.js";
@@ -197,6 +198,15 @@ export function createCustomerResponseOutboxService({
           throw repositoryConflict("The Telegram response does not have a current source-turn consent grant.");
         }
 
+        if(command.provenance.workflowType==="conversation"){
+          const row=(await client.query("SELECT bookai_result_json FROM normalized_turns WHERE id=$1 AND conversation_id=$2",[command.normalizedTurnId,conversation.id])).rows[0]?.bookai_result_json;
+          const directive=conversationReplyDirectiveSchema.safeParse(row?.directive);
+          if(command.channel!=="telegram"||!grant||row?.type!=="conversation"||!directive.success||
+             row.workflowId!==command.normalizedTurnId||row.workflowVersion!==1||directive.data.workflowId!==command.normalizedTurnId||
+             directive.data.conversationId!==conversation.id||command.provenance.workflowId!==command.normalizedTurnId||
+             command.provenance.workflowVersion!==1||command.provenance.directive!=="CONVERSATION_REPLY"||
+             command.content.text!==renderConversationReply(directive.data))throw repositoryConflict("Conversation reply requires its exact fixed source-turn checkpoint.");
+        }
         const existing = await findExisting(txRepositories, command, grant);
         if (existing) {
           await ensureResponseRun(txRepositories, command, existing.outboxMessageId, createdAt, "RESPONSE_EXISTING", versionMetadata);

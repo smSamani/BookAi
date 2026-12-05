@@ -10,6 +10,9 @@ import { createRuntime } from "../../server/createRuntime.js";
 import { createServer } from "../../server/app.js";
 import { createAgentToolGateway } from "../../agent/src/tools/gateway.js";
 import { resolveToolGatewayConfig } from "../../agent/src/tools/config.js";
+import { createGeminiFixtureProvider,GEMINI_ROUTER_MODEL,GEMINI_CHAT_MODEL } from "../../agent/src/orchestration/geminiFixtureModel.js";
+import { createAgentsSdkDialogueProvider } from "../../agent/src/orchestration/dialogue.js";
+import { readGeminiFixtureKeys } from "./gemini-fixture-credentials.mjs";
 import { assertDurableIngressAccepted, createTelegramTestTransport, readTestBotToken } from "./telegram-test-transport.mjs";
 
 function localUrl(value, protocols) {
@@ -20,12 +23,25 @@ function localUrl(value, protocols) {
   throw new Error("A local disposable TEST_DATABASE_URL and TEST_REDIS_URL are required.");
 }
 const flags = new Set(process.argv.slice(2));
-for (const flag of flags) if (!["--smoke","--seed-booking","--telegram-test"].includes(flag)) throw new Error("Unknown fixture flag.");
+for (const flag of flags) if (!["--smoke","--seed-booking","--telegram-test","--gemini-test"].includes(flag)) throw new Error("Unknown fixture flag.");
 const testDatabaseUrl = localUrl(process.env.TEST_DATABASE_URL,["postgres:","postgresql:"]);
 const testRedisUrl = localUrl(process.env.TEST_REDIS_URL,["redis:"]);
 const smoke=flags.has("--smoke");
 const liveTest=flags.has("--telegram-test");
+const geminiTest=flags.has("--gemini-test");
+if(geminiTest&&!liveTest)throw new Error("Gemini test requires supervised Telegram test.");
 if(liveTest&&(smoke||flags.has("--seed-booking")))throw new Error("Telegram test cannot seed synthetic chat traffic.");
+let geminiProvider;
+if(geminiTest){
+  try {
+    geminiProvider=createGeminiFixtureProvider({keys:await readGeminiFixtureKeys()});
+    await geminiProvider.verifyModels();
+    console.log("Verified Gemini aliases: "+GEMINI_ROUTER_MODEL+" and "+GEMINI_CHAT_MODEL+". Generation capped; no quota rollover.");
+  }catch(error){
+    console.error("Gemini test setup failed: "+(/^[A-Z_]+$/.test(error?.code||"")?error.code:"GEMINI_CREDENTIALS_NOT_READY"));
+    geminiProvider?.close();process.exit(1);
+  }
+}
 let transport;
 if(liveTest){
   try{
@@ -58,7 +74,7 @@ const env={
 const queueConfig=getSafeTestQueueConfig({env,namespace});
 let database,runtime,server,gateway,closing;
 let stopRequested=false,stopResolve;
-function requestStop(){stopRequested=true;transport?.close();stopResolve?.();}
+function requestStop(){stopRequested=true;transport?.close();geminiProvider?.close();stopResolve?.();}
 function assertRunning(){if(stopRequested)throw new Error("Fixture interrupted.");}
 process.on("SIGINT",requestStop);
 process.on("SIGTERM",requestStop);
@@ -77,7 +93,7 @@ async function waitFor(predicate,timeoutMs=15000){
 async function cleanup(){
   if(closing)return closing;
   closing=(async()=>{
-    transport?.close();
+    transport?.close();geminiProvider?.close();
     try{await runtime?.close();}finally{
       try{await gateway?.close();}finally{
         server?.closeAllConnections?.();
@@ -92,7 +108,7 @@ async function cleanup(){
 try {
   database=await createIsolatedTestDatabase({env});
   assertRunning();
-  runtime=await createRuntime({env,pool:database.pool,ownPool:false,
+  runtime=await createRuntime({env,pool:database.pool,ownPool:false,fixtureGeminiNotice:geminiTest,
     telegramCustomerFetch:transport?.send??(async(_url,options)=>{
       const payload=JSON.parse(options.body),chat=Number(payload.chat_id);
       if(![300001,300002,300003].includes(chat))throw new Error("Unknown synthetic chat.");
@@ -115,7 +131,9 @@ try {
     return {usage:new Usage({requests:1,inputTokens:10,outputTokens:5,totalTokens:15}),
       output:[{type:"message",role:"assistant",status:"completed",content:[{type:"output_text",text:JSON.stringify({intent,confidence:0.9})}]}]};
   },async *getStreamedResponse(){throw new Error("No streaming in synthetic fixture.");}};
-  await runtime.startBookAiFixture({model,gateway,knowledgeGateway:runtime.services.knowledgeGateway,intervalMs:100});
+  await runtime.startBookAiFixture({model:geminiProvider?.model(GEMINI_ROUTER_MODEL)||model,
+    ...(geminiProvider?{modelName:GEMINI_ROUTER_MODEL,classifierConfig:{timeoutMs:12000,supportedLanguages:["en","tr","fa","fa-Latn"]},dialogueProvider:createAgentsSdkDialogueProvider({model:geminiProvider.model(GEMINI_CHAT_MODEL)})}:{}),
+    gateway,knowledgeGateway:runtime.services.knowledgeGateway,intervalMs:100});
   async function post(chat,text){
     assertRunning();
     const response=await fetch(baseUrl+"/api/integrations/telegram/customer/webhook",{method:"POST",
@@ -143,7 +161,7 @@ try {
   if(liveTest){
     // The official Bot API is the only live external transport. That user's
     // ordinary private text is fed into the same local ingress/Outbox/Core.
-    console.log("TEST ONLY. Synthetic bookings/model, no real service. Text only; do not send personal data.");
+    console.log(geminiTest?"TEST ONLY. Real Gemini on fictional text only; synthetic Core and bookings, no real service.":"TEST ONLY. Synthetic bookings/model, no real service. Text only; do not send personal data.");
     console.log("Pair in @BookAiTestbot with /start "+transport.pairingCode);
     console.log("Control: session ends after 45 minutes; Ctrl+C stops it sooner and cleans its generated resources.");
     const deadline=Date.now()+45*60*1000;
