@@ -1,5 +1,6 @@
 import { open, realpath } from "node:fs/promises";
 import { constants } from "node:fs";
+import { isGeminiFixtureKey } from "../../agent/src/orchestration/geminiFixtureModel.js";
 
 export async function readGeminiFixtureKeys(){
   const keys=[];
@@ -11,7 +12,7 @@ export async function readGeminiFixtureKeys(){
       const stat=await fd.stat();
       if(!stat.isFile()||(stat.mode&0o077)!==0||stat.uid!==process.getuid()||stat.size>256)throw new Error("Unsafe Gemini credential file.");
       const key=(await fd.readFile("utf8")).trim();
-      if(!/^[A-Za-z0-9_-]{24,200}$/u.test(key))throw new Error("Invalid Gemini fixture credential.");
+      if(!isGeminiFixtureKey(key))throw new Error("Invalid Gemini fixture credential.");
       keys.push(key);
     }finally{await fd.close();}
   }

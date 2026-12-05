@@ -116,7 +116,7 @@ The harness requires the canonical fixed owner-private path, verifies the expect
 For a separately owner-authorized single private test, use the rolling Google model aliases
 `gemini-flash-lite-latest` (intent routing) and `gemini-flash-latest` (bounded conversational reply selection).
 See [Google model aliases](https://developers.googleblog.com/en/continuing-to-bring-you-our-latest-models-with-an-improved-gemini-2-5-flash-and-flash-lite-release/), [rate limits](https://ai.google.dev/gemini-api/docs/rate-limits), [unpaid data terms](https://ai.google.dev/gemini-api/terms) and the [structured output reference](https://ai.google.dev/gemini-api/docs/structured-output).
-The latest aliases can change over time; startup checks current metadata, not quota entitlement.
+The latest aliases can change over time; startup checks current metadata, not quota entitlement. For a supervised session with an independently verified Flash transport outage, set `BOOKAI_GEMINI_DIALOGUE_MODEL=gemini-flash-lite-latest` before start to use the authorized Lite model for dialogue as well. This is an explicit session configuration, not automatic quota or key rollover.
 
 The owner supplies the three distinct authorized Gemini keys in hidden Terminal prompts at fixed private paths outside Git:
 

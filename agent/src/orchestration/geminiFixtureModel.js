@@ -6,7 +6,8 @@ export const GEMINI_CHAT_MODEL = "gemini-flash-latest";
 export const GEMINI_ROUTER_MODEL = "gemini-flash-lite-latest";
 const MODELS=new Set([GEMINI_CHAT_MODEL,GEMINI_ROUTER_MODEL]);
 const ORIGIN="https://generativelanguage.googleapis.com";
-const safeKey=/^[A-Za-z0-9_-]{24,200}$/u;
+// AI Studio now issues bound authorization keys with AQ. prefix.
+export const isGeminiFixtureKey=value=>typeof value==="string"&&/^(?:AQ\.[A-Za-z0-9_-]{24,197}|[A-Za-z0-9_-]{24,200})$/u.test(value);
 const fail=code=>Object.assign(new Error("Gemini fixture model unavailable."),{code});
 const object=v=>v&&typeof v==="object"&&!Array.isArray(v);
 
@@ -45,7 +46,7 @@ function getInput(request){
 }
 
 export function createGeminiFixtureProvider({keys,fetchImpl=globalThis.fetch,now=Date.now,maxRequests=24,maxPerMinute=4}={}){
-  if(!Array.isArray(keys)||keys.length!==3||keys.some(k=>typeof k!=="string"||!safeKey.test(k))||new Set(keys).size!==3)throw fail("GEMINI_CREDENTIALS_INVALID");
+  if(!Array.isArray(keys)||keys.length!==3||keys.some(k=>!isGeminiFixtureKey(k))||new Set(keys).size!==3)throw fail("GEMINI_CREDENTIALS_INVALID");
   if(!Number.isSafeInteger(maxRequests)||maxRequests<1||maxRequests>30||!Number.isSafeInteger(maxPerMinute)||maxPerMinute<1||maxPerMinute>6)throw fail("GEMINI_BUDGET_INVALID");
   let active=0,total=0,cooldownUntil=0;const recent=[];let closed=false,inFlight=false;const shutdown=new AbortController();
   function reserve(){
@@ -71,7 +72,7 @@ export function createGeminiFixtureProvider({keys,fetchImpl=globalThis.fetch,now
         if(response.status===429){cooldownUntil=Math.max(cooldownUntil,now()+retryAfter(response,now()));await response.body?.cancel();throw fail("GEMINI_THROTTLED");}
         if(response.status===503||response.status===500){cooldownUntil=Math.max(cooldownUntil,now()+5_000);await response.body?.cancel();throw fail("GEMINI_TEMPORARY_UNAVAILABLE");}
         parsed=await boundedJson(response);
-      }catch(error){if(["GEMINI_THROTTLED","GEMINI_TEMPORARY_UNAVAILABLE"].includes(error?.code))throw error;throw fail("GEMINI_TRANSPORT_UNAVAILABLE");}
+      }catch(error){if(["GEMINI_THROTTLED","GEMINI_TEMPORARY_UNAVAILABLE"].includes(error?.code))throw error;cooldownUntil=Math.max(cooldownUntil,now()+5_000);throw fail("GEMINI_TRANSPORT_UNAVAILABLE");}
       if(response.ok)return parsed;
       if(credentialInvalid(response.status,parsed)){active++;continue;}
       // No key rollover for quota, permissions, unavailable model, or capacity.

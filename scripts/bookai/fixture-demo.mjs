@@ -29,6 +29,8 @@ const testRedisUrl = localUrl(process.env.TEST_REDIS_URL,["redis:"]);
 const smoke=flags.has("--smoke");
 const liveTest=flags.has("--telegram-test");
 const geminiTest=flags.has("--gemini-test");
+const geminiDialogueModel=geminiTest?(process.env.BOOKAI_GEMINI_DIALOGUE_MODEL||GEMINI_CHAT_MODEL):null;
+if(geminiTest&&![GEMINI_CHAT_MODEL,GEMINI_ROUTER_MODEL].includes(geminiDialogueModel))throw new Error("Unsupported Gemini fixture dialogue model.");
 if(geminiTest&&!liveTest)throw new Error("Gemini test requires supervised Telegram test.");
 if(liveTest&&(smoke||flags.has("--seed-booking")))throw new Error("Telegram test cannot seed synthetic chat traffic.");
 let geminiProvider;
@@ -36,7 +38,7 @@ if(geminiTest){
   try {
     geminiProvider=createGeminiFixtureProvider({keys:await readGeminiFixtureKeys()});
     await geminiProvider.verifyModels();
-    console.log("Verified Gemini aliases: "+GEMINI_ROUTER_MODEL+" and "+GEMINI_CHAT_MODEL+". Generation capped; no quota rollover.");
+    console.log("Verified Gemini aliases: "+GEMINI_ROUTER_MODEL+" and "+GEMINI_CHAT_MODEL+". Active dialogue: "+geminiDialogueModel+". Generation capped; no quota rollover.");
   }catch(error){
     console.error("Gemini test setup failed: "+(/^[A-Z_]+$/.test(error?.code||"")?error.code:"GEMINI_CREDENTIALS_NOT_READY"));
     geminiProvider?.close();process.exit(1);
@@ -132,7 +134,7 @@ try {
       output:[{type:"message",role:"assistant",status:"completed",content:[{type:"output_text",text:JSON.stringify({intent,confidence:0.9})}]}]};
   },async *getStreamedResponse(){throw new Error("No streaming in synthetic fixture.");}};
   await runtime.startBookAiFixture({model:geminiProvider?.model(GEMINI_ROUTER_MODEL)||model,
-    ...(geminiProvider?{modelName:GEMINI_ROUTER_MODEL,classifierConfig:{timeoutMs:12000,supportedLanguages:["en","tr","fa","fa-Latn"]},dialogueProvider:createAgentsSdkDialogueProvider({model:geminiProvider.model(GEMINI_CHAT_MODEL)})}:{}),
+    ...(geminiProvider?{modelName:GEMINI_ROUTER_MODEL,classifierConfig:{timeoutMs:12000,supportedLanguages:["en","tr","fa","fa-Latn"]},dialogueProvider:createAgentsSdkDialogueProvider({model:geminiProvider.model(geminiDialogueModel)})}:{}),
     gateway,knowledgeGateway:runtime.services.knowledgeGateway,intervalMs:100});
   async function post(chat,text){
     assertRunning();

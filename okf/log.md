@@ -1,6 +1,7 @@
 # BookAi OKF Update Log
 
 ## 2026-12-05
+- **M19 Gemini credential compatibility and connectivity**: current AQ. authorization-key format, exact private validation, verified metadata for all three keys; explicit Flash-Lite dialogue selection for observed Flash transport timeout, shared transport cooldown. No quota bypass.
 - **M18 explicitly authorized Gemini synthetic test**: native Model through official Agents SDK, fixed Flash-Lite/Flash aliases, credential-only standby and shared capped cooldown, fresh provider disclosure and fixed multilingual reply through exact source-turn checkpoint (0036), no arbitrary business text or production.
 - **M17 idle worker reliability**: dedicated BullMQ worker duplicate uses 15s minimum timeout for bounded blocking-read watchdog; shared conversation-lock client and producer deadlines unchanged, actual idle fixture regression and independent review.
 - **M16 supervised test bot transport**: separate explicit fixture command with exact dedicated bot identity, existing-webhook refusal, single-use private pairing, real Bot API text transport, local-only synthetic Core/model and existing consent/Outbox. Default mock remains unchanged. Claude defensive review identified duplicate HTTP acknowledgment liveness; exact accepted duplicate advances the polling offset. No production activation.

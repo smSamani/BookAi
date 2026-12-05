@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createGeminiFixtureProvider,GEMINI_ROUTER_MODEL,GEMINI_CHAT_MODEL } from "../src/orchestration/geminiFixtureModel.js";
+import { createGeminiFixtureProvider,GEMINI_ROUTER_MODEL,GEMINI_CHAT_MODEL,isGeminiFixtureKey } from "../src/orchestration/geminiFixtureModel.js";
 import { createAgentsSdkIntentProvider } from "../src/orchestration/agentsSdk.js";
 import { createAgentsSdkDialogueProvider } from "../src/orchestration/dialogue.js";
 import { renderConversationReply } from "../../shared/contracts/conversationReply.js";
@@ -87,4 +87,14 @@ test("common multilingual private-input markers skip Gemini without spending a r
     await assert.rejects(classifier.classify(input(text)));
   }
   assert.equal(calls,0);assert.equal(provider.stats().requests,0);
+});
+
+test("Google bound authorization key format is accepted without weakening header validation",async()=>{
+  const authKeys=["AQ."+"A".repeat(50),"AQ."+"B".repeat(50),"AQ."+"C".repeat(50)];
+  for(const key of authKeys)assert.equal(isGeminiFixtureKey(key),true);
+  for(const bad of ["AQ."+"A".repeat(50)+"\n","AQ."+ "A".repeat(25)+".extra","Bearer "+authKeys[0],authKeys[0]+":value"])assert.equal(isGeminiFixtureKey(bad),false);
+  const provider=createGeminiFixtureProvider({keys:authKeys,fetchImpl:async(_url,options)=>{
+    assert.equal(options.headers["x-goog-api-key"],authKeys[0]);return response(200,{supportedGenerationMethods:["generateContent"]});
+  }});
+  await provider.verifyModels();
 });
