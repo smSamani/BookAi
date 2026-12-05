@@ -37,7 +37,7 @@ function getInput(request){
   // A detected sensitive marker means skip the provider, not send a redacted
   // fragment with other, potentially identifying context. No real customer
   // data is authorized in this free-tier test.
-  if(/\[redacted\]|https?:\/\/|\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b|(?:\+?\d[\d\s().-]{7,}\d)|\b(?:password|api[-_ ]?key|address|postcode|my name is|phone number)\b|(?:آدرس|شماره تلفن|رمز عبور|اسم من|نام من)/iu.test(input))throw fail("GEMINI_PRIVATE_INPUT_SKIPPED");
+  if(/\[redacted\]|https?:\/\/|\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b|(?:\+?\d[\d\s().-]{7,}\d)|\b(?:password|api[-_ ]?key|address|postcode|my name is|phone number)\b|(?:آدرس|شماره تلفن|رمز عبور|اسم من|نام من|adım|ismim|adresim|telefonum|numaram|doğum|kimlik|cadde|sokak|mahalle)|\b(?:i live at|i reside at|my home is|my number is|call me at|esmam|shomaram|adresam)\b/iu.test(input)||/\bI am [A-Z][a-z]{1,24} [A-Z][a-z]{1,24}\b/u.test(input))throw fail("GEMINI_PRIVATE_INPUT_SKIPPED");
   if(request.outputType?.type!=="json_schema"||!object(request.outputType.schema))throw fail("GEMINI_REQUEST_REJECTED");
   const { $schema, ...schema }=request.outputType.schema;
   void $schema;

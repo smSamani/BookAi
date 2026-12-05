@@ -307,8 +307,8 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
       turn=attachCustomerLanguageMetadata(turn,policy);
       const states = await readStates(turn.conversationId, grant);
       const privateFieldPending=Boolean(requireGeminiDisclosure&&(
-        ["ASK_CUSTOMER_NAME","ASK_PHONE","ASK_EMAIL","ASK_POSTCODE","ASK_SCHEDULE"].includes(states.booking?.nextAction)||
-        states.status?.nextAction==="ASK_STATUS_VERIFICATION"));
+        ["ASK_CUSTOMER_NAME","ASK_PHONE","ASK_EMAIL","ASK_POSTCODE","ASK_SCHEDULE","SHOW_BOOKING_REVIEW","ASK_CONFIRMATION"].includes(states.booking?.nextAction)||
+        ["ASK_STATUS_REFERENCE","ASK_STATUS_VERIFICATION","CLARIFY_STATUS_REFERENCE"].includes(states.status?.nextAction)));
       if (!decision) {
         const routing = held ? {route:"human_help",classification:intentClassifierResultSchema.parse({
           intent:"human_help",confidence:1,source:"rule",requiresClarification:false,reasonCodes:["BOOKING_REVIEW_REQUIRED"],

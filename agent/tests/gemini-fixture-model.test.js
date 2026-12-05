@@ -78,3 +78,13 @@ test("structured invalid credential can roll over; generic 400 and 403 cannot",a
     assert.deepEqual(slots,expectSlots);
   }
 });
+
+test("common multilingual private-input markers skip Gemini without spending a request",async()=>{
+  let calls=0;
+  const provider=createGeminiFixtureProvider({keys,fetchImpl:async()=>{calls++;return response(200,result({intent:"unknown",confidence:0.5}));}});
+  const classifier=createAgentsSdkIntentProvider({model:provider.model(GEMINI_ROUTER_MODEL)});
+  for(const text of ["Benim adım Fixture Example","Adresim Fictional Caddesi 12","I live at 12 Fictional Street","I am Fixture Example","نام من نمونه است"]){
+    await assert.rejects(classifier.classify(input(text)));
+  }
+  assert.equal(calls,0);assert.equal(provider.stats().requests,0);
+});
