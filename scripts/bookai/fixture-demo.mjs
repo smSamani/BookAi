@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// No ambient providers or runtime database: only explicitly local disposable
-// fixture targets and a generated schema/namespace, with cleanup on shutdown.
+// Default: mock providers and explicitly local disposable fixture targets.
+// Explicit Telegram test mode is a separate supervised, single-chat transport;
+// the model, Core, database, and queue remain synthetic/local.
 import { randomBytes, randomUUID } from "node:crypto";
 import { Usage } from "@openai/agents-core";
 import { createIsolatedTestDatabase } from "../../server/db/testDatabase.js";
@@ -9,6 +10,7 @@ import { createRuntime } from "../../server/createRuntime.js";
 import { createServer } from "../../server/app.js";
 import { createAgentToolGateway } from "../../agent/src/tools/gateway.js";
 import { resolveToolGatewayConfig } from "../../agent/src/tools/config.js";
+import { createTelegramTestTransport, readTestBotToken } from "./telegram-test-transport.mjs";
 
 function localUrl(value, protocols) {
   try {
@@ -18,10 +20,25 @@ function localUrl(value, protocols) {
   throw new Error("A local disposable TEST_DATABASE_URL and TEST_REDIS_URL are required.");
 }
 const flags = new Set(process.argv.slice(2));
-for (const flag of flags) if (!["--smoke","--seed-booking"].includes(flag)) throw new Error("Unknown fixture flag.");
+for (const flag of flags) if (!["--smoke","--seed-booking","--telegram-test"].includes(flag)) throw new Error("Unknown fixture flag.");
 const testDatabaseUrl = localUrl(process.env.TEST_DATABASE_URL,["postgres:","postgresql:"]);
 const testRedisUrl = localUrl(process.env.TEST_REDIS_URL,["redis:"]);
 const smoke=flags.has("--smoke");
+const liveTest=flags.has("--telegram-test");
+if(liveTest&&(smoke||flags.has("--seed-booking")))throw new Error("Telegram test cannot seed synthetic chat traffic.");
+let transport;
+if(liveTest){
+  try{
+    const tokenFile=process.env.BOOKAI_TELEGRAM_TEST_TOKEN_FILE;
+    if(tokenFile!=="/workspace/.bookai-test/bot-token")throw new Error("Token file must be outside repository.");
+    transport=createTelegramTestTransport({token:await readTestBotToken(tokenFile)});
+    await transport.verify();
+    console.log("Verified dedicated @BookAiTestbot, no existing webhook.");
+  }catch(error){
+    const reason=["Unsafe bot token file.","Invalid bot token file.","Token is not the dedicated BookAiTestbot.","Test bot has an active or unverifiable webhook; no changes made.","Token file must be outside repository."].includes(error?.message)?error.message:"Telegram bot verification could not complete.";
+    console.error(reason);transport?.close();process.exit(1);
+  }
+}
 const apiPort=smoke?0:Number(process.env.BOOKAI_FIXTURE_PORT||8787);
 if (!smoke&&(!Number.isInteger(apiPort)||apiPort<1024||apiPort>65535)) throw new Error("Invalid fixture port.");
 const namespace=`bookai-test-demo-${randomUUID().slice(0,12)}`;
@@ -31,7 +48,7 @@ const staffEmail="fixture-operator@example.test";
 const env={
   NODE_ENV:"test",PERSISTENCE_DRIVER:"postgres",TEST_DATABASE_URL:testDatabaseUrl,DATABASE_SSL:"disable",
   TEST_REDIS_URL:testRedisUrl,QUEUE_ENABLED:"true",QUEUE_NAMESPACE:namespace,
-  TELEGRAM_CUSTOMER_BOT_ENABLED:"true",TELEGRAM_CUSTOMER_BOT_TOKEN:"100001:"+"f".repeat(35),
+  TELEGRAM_CUSTOMER_BOT_ENABLED:"true",TELEGRAM_CUSTOMER_BOT_TOKEN:transport?.fixtureToken??("100001:"+"f".repeat(35)),
   TELEGRAM_CUSTOMER_WEBHOOK_SECRET_TOKEN:secret,MESSAGING_IDENTITY_ENCRYPTION_KEY:randomBytes(32).toString("base64"),
   TURN_ASSEMBLY_ENABLED:"true",TURN_TEXT_QUIET_WINDOW_MS:"150",TURN_MEDIA_QUIET_WINDOW_MS:"150",
   TURN_MAXIMUM_WAIT_MS:"750",TURN_PRESENCE_EXTENSION_MS:"0",TURN_RECONCILIATION_INTERVAL_MS:"250",
@@ -41,7 +58,7 @@ const env={
 const queueConfig=getSafeTestQueueConfig({env,namespace});
 let database,runtime,server,gateway,closing;
 let stopRequested=false,stopResolve;
-function requestStop(){stopRequested=true;stopResolve?.();}
+function requestStop(){stopRequested=true;transport?.close();stopResolve?.();}
 function assertRunning(){if(stopRequested)throw new Error("Fixture interrupted.");}
 process.on("SIGINT",requestStop);
 process.on("SIGTERM",requestStop);
@@ -60,6 +77,7 @@ async function waitFor(predicate,timeoutMs=15000){
 async function cleanup(){
   if(closing)return closing;
   closing=(async()=>{
+    transport?.close();
     try{await runtime?.close();}finally{
       try{await gateway?.close();}finally{
         server?.closeAllConnections?.();
@@ -75,13 +93,13 @@ try {
   database=await createIsolatedTestDatabase({env});
   assertRunning();
   runtime=await createRuntime({env,pool:database.pool,ownPool:false,
-    telegramCustomerFetch:async(_url,options)=>{
+    telegramCustomerFetch:transport?.send??(async(_url,options)=>{
       const payload=JSON.parse(options.body),chat=Number(payload.chat_id);
       if(![300001,300002,300003].includes(chat))throw new Error("Unknown synthetic chat.");
       const message_id=nextSequence(chat);
       mockedSends.push({chat,message_id});
       return new Response(JSON.stringify({ok:true,result:{message_id,chat:{id:chat}}}),{status:200,headers:{"content-type":"application/json"}});
-    }});
+    })});
   assertRunning();
   await runtime.services.staffAuth.createUser({email:staffEmail,password,displayName:"Fixture Operator",roleIds:["ai_operations_operator"]});
   server=createServer({runtime});
@@ -122,6 +140,30 @@ try {
       return runs.rowCount>before&&runs.rows[0].status==="sent"?runs.rows[0]:null;
     });
   }
+  if(liveTest){
+    // The official Bot API is the only live external transport. That user's
+    // ordinary private text is fed into the same local ingress/Outbox/Core.
+    console.log("TEST ONLY. Synthetic bookings/model, no real service. Text only; do not send personal data.");
+    console.log("Pair in @BookAiTestbot with /start "+transport.pairingCode);
+    console.log("Control: session ends after 45 minutes; Ctrl+C stops it sooner and cleans its generated resources.");
+    const deadline=Date.now()+45*60*1000;
+    let pairedLogged=false;
+    while(!stopRequested&&Date.now()<deadline){
+      try{
+        await transport.pollOnce(async update=>{
+          const result=await fetch(baseUrl+"/api/integrations/telegram/customer/webhook",{method:"POST",
+            headers:{"content-type":"application/json","x-telegram-bot-api-secret-token":secret},body:JSON.stringify(update),
+            signal:AbortSignal.timeout(20_000)});
+          if(result.status!==202)throw new Error("Test ingress not accepted.");
+        });
+        if(!pairedLogged&&transport.paired()){pairedLogged=true;console.log("One private test chat paired; other chats ignored.");}
+      }catch{
+        if(stopRequested)break;
+        console.error("Telegram test polling deferred; no raw provider details printed.");
+        await new Promise(resolve=>setTimeout(resolve,3000));
+      }
+    }
+  }else{
   await consent(300001);await turn(300001,"Synthetic status inquiry");
   await consent(300002);await turn(300002,"I want to speak to a human");
   if(flags.has("--seed-booking")){
@@ -144,6 +186,7 @@ try {
     console.log(`Local API: ${baseUrl}/api — run Vite separately; fixture staff login ${staffEmail}, temporary password ${password}`);
     console.log("Press Ctrl+C to stop and remove only this generated schema and queue namespace.");
     await new Promise(resolve=>{stopResolve=resolve;if(stopRequested)resolve();});
+  }
   }
 } catch {
   if(stopRequested){console.log("Synthetic fixture interrupted; cleaning generated resources.");process.exitCode=130;}

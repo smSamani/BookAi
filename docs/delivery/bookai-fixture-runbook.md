@@ -94,3 +94,19 @@ metadata/generated evidence cannot itself authorize a booking or confirm a revie
 Full document content processing, antivirus/sandboxed parsing, real provider validation,
 production retention and customer-facing unsupported-format notices require separate design
 and authorization. Do not send real documents or personal media into the fixture.
+
+## Supervised Telegram transport test (explicit owner-authorized test bot only)
+
+The separate `--telegram-test` flag uses the official [Bot API polling](https://core.telegram.org/bots/api#getupdates) for the dedicated @BookAiTestbot only. The Core, PostgreSQL/Redis, Agent SDK Model, and operator workflow remain isolated fixtures. This is not actual booking fulfillment, production Telegram activation, or a live LLM. Media is disabled for this test. Default smoke and interactive mock modes are unchanged. Do not use a customer bot.
+
+In the Cloud terminal, the owner enters the BotFather token in a hidden prompt; the credential must remain outside the checkout, readable only by the current owner. Never send it through chat, Git, command-line arguments or logs.
+
+```sh
+mkdir -p -m 700 /workspace/.bookai-test
+(umask 077; read -rs -p 'Bot token: ' t; printf '\n'; printf '%s' "$t" > /workspace/.bookai-test/bot-token; unset t)
+export BOOKAI_TELEGRAM_TEST_TOKEN_FILE=/workspace/.bookai-test/bot-token
+# Set the same disposable TEST_DATABASE_URL / TEST_REDIS_URL / DATABASE_SSL as above.
+NODE_USE_ENV_PROXY=1 npm run demo:fixture -- --telegram-test
+```
+
+The harness requires the canonical fixed owner-private path, verifies the expected bot identity with getMe, and refuses to change or use an existing webhook. It prints a fresh high-entropy pairing command for the tester to send to the bot. Only that one paired direct human private chat can be persisted or receive messages. Telegram bot-wide getUpdates necessarily receives and acknowledges other pending updates while discarding their content without storing/logging it; use only a dedicated empty test bot. The code does not clear a webhook, send unsolicited messages, process attachments or access another chat. Outbound transport permits only sendMessage to the paired chat; actual token stays in the harness, and a synthetic token with the verified bot ID stays in the app. The existing durable ingress, consent notice and /consent, review, exact Core authorization and Outbox remain authoritative. No automatic provider send retry. Use fictional repair details only (e.g. iPhone 15 screen repair for pickup in 34000, name Fixture Customer and phone +900000000000); /stop withdraws consent. The session expires after 45 minutes, or Ctrl+C aborts the transport and cleans only its generated schema and queue namespace. Restart requires fresh pairing. Rotate the dedicated token after testing if appropriate and remove the private token file when no longer needed.
