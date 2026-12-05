@@ -114,7 +114,7 @@ export function AiOperationsPanel() {
           <table className="w-full text-left text-sm"><thead className="text-xs uppercase text-on-surface-variant"><tr><th className="pb-2">Conversation</th><th>Status</th><th>Consent</th><th>Updated</th>{canOperate && <th>Oversight</th>}</tr></thead>
             <tbody>{overview.conversations.map(item => <tr key={item.conversationId} className="border-t border-outline-variant">
               <td className="py-3 pr-3 font-mono" title={item.conversationId}>{short(item.conversationId)}</td>
-              <td className="capitalize pr-3">{human(item.status)}{item.requiresBookingReview && <span className="block text-xs text-error font-semibold">Booking review required</span>}</td><td className="capitalize pr-3">{item.consent}</td><td className="pr-3 whitespace-nowrap text-xs">{time(item.updatedAt)}</td>
+              <td className="capitalize pr-3">{human(item.status)}{item.requiresBookingReview && <span className="block text-xs text-error font-semibold">Booking review required</span>}</td><td className="capitalize pr-3">{human(item.consent)}</td><td className="pr-3 whitespace-nowrap text-xs">{time(item.updatedAt)}</td>
               {canOperate && <td>{overview.fixtureEnabled && (item.status === 'active' || item.status === 'paused_for_human') && <button
                 className="inline-flex items-center gap-1 border border-outline-variant rounded-md px-2 py-1 disabled:opacity-50"
                 disabled={!!busy} onClick={() => void change(item)}>{item.status === 'active' ? <><Pause className="w-3 h-3" /> Pause</> : <><Play className="w-3 h-3" /> Release</>}</button>}</td>}

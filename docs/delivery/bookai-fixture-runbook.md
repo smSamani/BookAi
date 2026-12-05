@@ -63,12 +63,34 @@ Booking recovery: a route alone is not authority. The persisted exact authorizat
 Production activation, real account enrollment, provider safety testing, external observability, full retention/deletion policy and deployment remain out of authorization. Do not add live secrets, customer tokens/records, or publish this repository.
 
 
-## Optional synthetic voice and image coverage
+## Optional synthetic voice, image and PDF coverage
 
-The automated fixture suite (not the interactive default seed) exercises bounded standalone voice notes and photos through the official mock getFile/file endpoint, protected local storage, fake transcription/image description and SDK turn consumption:
+The automated fixture suite (not the interactive default seed) exercises bounded standalone voice notes, photos and metadata-only PDF documents through the official mock getFile/file endpoint, protected local storage, fake transcription/image description and SDK turn consumption:
 
 ```sh
 node --test server/tests/telegram-customer-media.test.js server/tests/media-processing-postgres.test.js
 ```
 
-The runtime requires `MEDIA_PROCESSING_ENABLED=true`, `MEDIA_STORAGE_DRIVER=local`, a dedicated absolute temporary `MEDIA_STORAGE_LOCAL_ROOT`, and both `MEDIA_TRANSCRIPTION_PROVIDER=fake` and `MEDIA_IMAGE_DESCRIPTION_PROVIDER=fake`; the test manages those resources itself. Consent v2 is required. Documents, videos, voice captions and real provider processing are not supported in this fixture. Raw provider references are encrypted and scope-bound, then atomically revoked on terminal status, withdrawal or takeover; existing protected media retention rules apply to local fixture bytes.
+The runtime requires `MEDIA_PROCESSING_ENABLED=true`, `MEDIA_STORAGE_DRIVER=local`, a dedicated absolute temporary `MEDIA_STORAGE_LOCAL_ROOT`, and both `MEDIA_TRANSCRIPTION_PROVIDER=fake` and `MEDIA_IMAGE_DESCRIPTION_PROVIDER=fake`; the test manages those resources itself. Consent v3 is required; prior notice versions require fresh notice delivery and opt-in. Raw PDFs are temporarily retained in protected local fixture storage for bounded signature validation, but neither parsed/rendered nor sent to models/providers. Videos, non-PDF documents, voice captions and real provider processing are not supported in this fixture. Raw provider references are encrypted and scope-bound, then atomically revoked on terminal status, withdrawal or takeover; existing protected media retention rules apply to local fixture bytes.
+
+
+### Fixture media format matrix
+
+All accepted media are private, direct, non-forwarded, post-consent, current-scope
+messages. Telegram's public [Bot API document schema](https://core.telegram.org/bots/api#document)
+and [getFile](https://core.telegram.org/bots/api#getfile) transport are exercised only
+with injected mock responses. No caller-supplied URLs, redirects, or actual bot calls.
+
+| Input | Accepted bounds (default fixture config; smaller per config) | Processing / trust |
+|---|---|---|
+| Voice note | OGG/Opus, MP3, WAV with matching signature; max 10 MiB, 10 min; no caption | Fake transcript, generated/untrusted evidence only |
+| Photo | JPEG/PNG/WebP matching signature and bounded real dimensions; max 12 MiB, 8192×8192 and 40M pixels | Fake description, generated/untrusted evidence; caption is authored text |
+| PDF document | Sender declares application/pdf, provider path ends in PDF, bounded size <= 20 MiB, matching PDF header signature | Fixed filename document.pdf, safe metadata and authored caption only. No PDF parsing/rendering/OCR, no document bytes sent to model. Protected local bytes follow fixture media retention. Header check is not full document or malware validation. |
+| Unsupported | Video/audio-as-music, arbitrary files, mixed attachments, voice captions, stickers, groups, forwarded messages, invalid/oversized declared media | Ignored before processing, no provider retrieval. Invalid downloaded bytes fail existing validation/quarantine. |
+
+The code also caps downloads by the configured global limit and the Bot API
+transport limit. A caption can supply allowed authored information but attachment
+metadata/generated evidence cannot itself authorize a booking or confirm a review.
+Full document content processing, antivirus/sandboxed parsing, real provider validation,
+production retention and customer-facing unsupported-format notices require separate design
+and authorization. Do not send real documents or personal media into the fixture.

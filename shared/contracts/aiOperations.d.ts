@@ -13,7 +13,7 @@ export interface AiOperationsOverview {
   turns:AiOperationalCount[];
   outbox:AiOperationalCount[];
   escalations:AiOperationalCount[];
-  conversations:{conversationId:string;status:AiConversationStatus;generation:string;requiresBookingReview:boolean;consent:"pending"|"granted"|"withdrawn"|"unknown";updatedAt:string}[];
+  conversations:{conversationId:string;status:AiConversationStatus;generation:string;requiresBookingReview:boolean;consent:"pending"|"granted"|"withdrawn"|"unknown"|"renewal_required";updatedAt:string}[];
   drafts:{conversationId:string;workflowId:string;status:"collecting"|"awaiting_clarification"|"awaiting_confirmation"|"creating_booking"|"completed"|"cancelled"|"failed";scopeMatches:boolean;updatedAt:string;inactivityDeadline:string}[];
   failures:{kind:AiFailureKind;recordId:string;conversationId:string;category:"consent_or_takeover"|"booking_review_required"|"execution_exhausted"|"turn_failure"|"ambiguous_submission"|"delivery_failure"|"media_failure"|"operator_failure";state:"failed"|"dead_letter";updatedAt:string;revision:string;reviewedAt:string|null}[];
   runs:{runId:string;conversationId:string;sourceTurnId:string|null;workflowType:"booking"|"status"|"repair_guidance"|"escalation_follow_up";workflowVersion:number;directive:string;status:"running"|"completed"|"failed"|"aborted";startedAt:string;durationMs:number|null;errorCategory:string|null;nodePath:string[];decisionRoute:"booking"|"status"|"repair_guidance"|"human_help"|"unknown"|null;classificationSource:"rule"|"model"|"fallback"|null}[];

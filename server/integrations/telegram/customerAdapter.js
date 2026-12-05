@@ -59,9 +59,18 @@ export function createTelegramCustomerAdapter({ config = resolveTelegramCustomer
 
   function parseMedia(message) {
     if(!mediaConfig?.enabled)return null;
-    // Only ordinary private voice notes and bounded photo sizes; no documents
-    // or provider URLs, no forwarded content, no attachment ambiguity.
-    if(message.voice&&message.photo)return null;
+    // Only ordinary private voice notes, bounded photos and explicitly declared
+    // PDF documents. No sender filenames, provider URLs, or attachment ambiguity.
+    if ([message.voice,message.photo,message.document].filter(value=>value!==undefined).length!==1 ||
+        [message.video,message.video_note,message.audio,message.animation,message.sticker,message.live_photo].some(value=>value!==undefined))return null;
+    if(object(message.document)){
+      const document=message.document;
+      const maxBytes=Math.min(mediaConfig.maxDocumentBytes,mediaConfig.maxDownloadBytes,20*1024*1024);
+      if(!validTelegramFileId(document.file_id)||document.mime_type!=="application/pdf"||
+        (document.file_size!==undefined&&(!Number.isSafeInteger(document.file_size)||document.file_size<1||document.file_size>maxBytes)))return null;
+      // Ignore both file_name and file_unique_id, which are unnecessary.
+      return {contentType:"document",fileId:document.file_id,mimeType:"application/pdf"};
+    }
     if(object(message.voice)){
       const voice=message.voice;
       const mime=voice.mime_type||"audio/ogg";
@@ -141,19 +150,19 @@ export function createTelegramCustomerAdapter({ config = resolveTelegramCustomer
   }
 
   async function openMediaStream({fileId,contentType,signal,declaredMimeType,durationMs,assertCurrent}={}) {
-    if(!mediaConfig?.enabled||!validTelegramFileId(fileId)||!["image","voice"].includes(contentType))fail("invalid_input","Media is unavailable.",422);
+    if(!mediaConfig?.enabled||!validTelegramFileId(fileId)||!["image","voice","document"].includes(contentType))fail("invalid_input","Media is unavailable.",422);
     try {
       await assertCurrent?.();
       const file=await client.request("getFile",{body:{file_id:fileId},operation:"get_file",readOnly:false});
       if(signal?.aborted)throw new Error("Cancelled");
-      const maximum=Math.min(mediaConfig.maxDownloadBytes,contentType==="voice"?mediaConfig.maxVoiceBytes:mediaConfig.maxImageBytes,20*1024*1024);
+      const maximum=Math.min(mediaConfig.maxDownloadBytes,contentType==="voice"?mediaConfig.maxVoiceBytes:contentType==="image"?mediaConfig.maxImageBytes:mediaConfig.maxDocumentBytes,20*1024*1024);
       const path=file?.file_path;
       if(!object(file)||file.file_id!==fileId||typeof path!=="string"||path.length>256||
         !path.split("/").every(part=>/^[A-Za-z0-9_.-]+$/.test(part)&&![".",".."].includes(part))||
         (file.file_size!==undefined&&(!Number.isSafeInteger(file.file_size)||file.file_size<1||file.file_size>maximum)))throw new Error("Invalid file metadata");
-      const filename=path.split("/").at(-1),extensions={jpg:"image/jpeg",jpeg:"image/jpeg",png:"image/png",webp:"image/webp",ogg:"audio/ogg",oga:"audio/ogg",opus:"audio/opus",mp3:"audio/mpeg",wav:"audio/wav"};
+      const filename=path.split("/").at(-1),extensions={jpg:"image/jpeg",jpeg:"image/jpeg",png:"image/png",webp:"image/webp",ogg:"audio/ogg",oga:"audio/ogg",opus:"audio/opus",mp3:"audio/mpeg",wav:"audio/wav",pdf:"application/pdf"};
       const mime=extensions[filename.split(".").at(-1).toLowerCase()];
-      if(!mime||(contentType==="voice"?!mime.startsWith("audio/"):!mime.startsWith("image/"))||
+      if(!mime||(contentType==="voice"?!mime.startsWith("audio/"):contentType==="image"?!mime.startsWith("image/"):mime!=="application/pdf")||
         (declaredMimeType&&mime!==declaredMimeType&&!(mime==="audio/ogg"&&declaredMimeType==="audio/opus")))throw new Error("Invalid file type");
       await assertCurrent?.();
       const downloadSignal=signal?AbortSignal.any([signal,AbortSignal.timeout(mediaConfig.downloadTimeoutMs)]):AbortSignal.timeout(mediaConfig.downloadTimeoutMs);
@@ -170,7 +179,7 @@ export function createTelegramCustomerAdapter({ config = resolveTelegramCustomer
         }
         if(bytes<1||(size!==undefined&&bytes!==size))throw new Error("Invalid file length");
       }
-      return {stream:stream(),declaredMimeType:mime,declaredSizeBytes:size,filename,durationMs,requiresImageDimensions:contentType==="image"};
+      return {stream:stream(),declaredMimeType:mime,declaredSizeBytes:size,filename:contentType==="document"?"document.pdf":filename,durationMs,requiresImageDimensions:contentType==="image"};
     }catch{throw telegramError("provider_invalid_response","Telegram fixture media could not be opened.",{retryable:false});}
   }
 

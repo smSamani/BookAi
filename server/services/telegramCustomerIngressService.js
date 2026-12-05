@@ -8,7 +8,7 @@ import { telegramError } from "../integrations/telegram/errors.js";
 import { redactSensitiveText } from "../security/redaction.js";
 
 const CHANNEL = "telegram";
-const NOTICE = "Welcome to BookAi. We use automated assistance to help with repair bookings and tracking. You may request human support. Only provide information needed for your repair; in this fixture, optional photo or voice messages may receive synthetic automated processing. Do not send identity documents, personal photos, passwords or payment details. Reply /consent to allow automated assistance or /stop to withdraw. This is an isolated demo; use fictional information only.";
+const NOTICE = "Welcome to BookAi. We use automated assistance to help with repair bookings and tracking. You may request human support. Only provide information needed for your repair; in this fixture, optional photo or voice messages may receive synthetic automated processing; optional fictional PDFs may be downloaded and stored temporarily in protected fixture storage for validation; only metadata and captions are used, never parsed document contents. Do not send identity documents, personal photos, passwords or payment details. Reply /consent to allow automated assistance or /stop to withdraw. This is an isolated demo; use fictional information only.";
 const DECODER = new TextDecoder("utf-8", { fatal: true });
 const MAX_BODY = 256 * 1024;
 
@@ -98,6 +98,9 @@ export function createTelegramCustomerIngressService({ pool, adapter, recipientT
         const noticeOutboxId = await queueNotice(repos, { conversationId: conversation.id, identityId: identity.id, eventId, at });
         consent = await consentRepo.record({ identityId: identity.id, status: "pending", noticeOutboxId,
           sequence, inboundEventId: eventId, command: ["text","media"].includes(command) ? "notice" : command, at });
+        // Superseded notice/consent epochs cannot retain fetchable media handles.
+        await client.query(`UPDATE telegram_customer_media_handles handle SET file_id_ciphertext=NULL
+          FROM conversations conversation WHERE handle.conversation_id=conversation.id AND conversation.channel_identity_id=$1`,[identity.id]);
         await finish();
         return { ignored: true };
       }
@@ -123,7 +126,7 @@ export function createTelegramCustomerIngressService({ pool, adapter, recipientT
       const input = {
         channel: CHANNEL, conversationId: conversation.id, direction: "inbound", contentType: media?.contentType||"text", senderType: "customer",
         senderRole: "customer", senderChannelIdentityId: identity.id, body, sanitizedText: body,
-        metadata: { connector: "telegram_customer", consentEpoch: String(consent.lastCommandSequence), channelSequence: String(sequence), automationGeneration, ...(media?.mimeType?{mediaMimeType:media.mimeType}:{}), ...(media?.durationMs?{mediaDurationMs:media.durationMs}:{}), ...(normalized.replyToExternalMessageId ? { replyToExternalMessageId: normalized.replyToExternalMessageId } : {}) },
+        metadata: { connector: "telegram_customer", consentEpoch: String(consent.lastCommandSequence), channelSequence: String(sequence), automationGeneration, ...(media?.mimeType?{mediaMimeType:media.mimeType}:{}), ...(media?.contentType==="document"?{filename:"document.pdf"}:{}), ...(media?.durationMs?{mediaDurationMs:media.durationMs}:{}), ...(normalized.replyToExternalMessageId ? { replyToExternalMessageId: normalized.replyToExternalMessageId } : {}) },
         externalMessageId: normalized.externalMessageId, status: "received", createdAt: at, updatedAt: at,
       };
       const message = await repos.messageRepository.createInboundMessageIdempotent(input);

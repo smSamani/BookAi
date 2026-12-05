@@ -17,7 +17,7 @@ export const aiOperationsOverviewSchema = z.strictObject({
   outbox:counts,
   escalations:counts,
   conversations:z.array(z.strictObject({
-    conversationId:z.string().uuid(),status,generation,requiresBookingReview:z.boolean(),consent:z.enum(["pending","granted","withdrawn","unknown"]),
+    conversationId:z.string().uuid(),status,generation,requiresBookingReview:z.boolean(),consent:z.enum(["pending","granted","withdrawn","unknown","renewal_required"]),
     updatedAt:isoTimestamp,
   })).max(50),
   drafts:z.array(z.strictObject({conversationId:z.string().uuid(),workflowId:z.string().uuid(),status:z.enum(["collecting","awaiting_clarification","awaiting_confirmation","creating_booking","completed","cancelled","failed"]),scopeMatches:z.boolean(),updatedAt:isoTimestamp,inactivityDeadline:isoTimestamp})).max(50),

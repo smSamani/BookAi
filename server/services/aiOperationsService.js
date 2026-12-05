@@ -1,5 +1,6 @@
 import { aiOperationsOverviewSchema,aiAutomationActionSchema,aiAutomationResultSchema,aiFailureReviewActionSchema,aiFailureReviewResultSchema } from "../../shared/contracts/aiOperations.js";
 import { UNRESOLVED_BOOKING_AUTHORIZATION,hasUnresolvedBookingAuthorization } from "../repositories/postgres/bookAiBookingAuthorization.js";
+import { TELEGRAM_CONSENT_NOTICE_VERSION } from "../repositories/postgres/postgresTelegramConsentRepository.js";
 import { withTransaction } from "../db/transaction.js";
 
 export class AiOperationsError extends Error {
@@ -25,11 +26,11 @@ export function createAiOperationsService({pool,fixtureEnabled=false,workerHealt
         JOIN conversations conversation ON conversation.id=ticket.conversation_id
         JOIN channel_identities identity ON identity.id=conversation.channel_identity_id AND identity.channel='telegram'
         GROUP BY ticket.status ORDER BY ticket.status`),
-      pool.query(`SELECT conversation.id,conversation.status,conversation.updated_at,conversation.automation_generation::text AS generation,COALESCE(consent.status,'unknown') AS consent,
+      pool.query(`SELECT conversation.id,conversation.status,conversation.updated_at,conversation.automation_generation::text AS generation,COALESCE(CASE WHEN consent.status IN ('pending','granted') AND consent.notice_version<>$1 THEN 'renewal_required' ELSE consent.status END,'unknown') AS consent,
           EXISTS (SELECT 1 FROM normalized_turns submission WHERE submission.conversation_id=conversation.id AND ${UNRESOLVED_BOOKING_AUTHORIZATION}) AS requires_booking_review
         FROM conversations conversation JOIN channel_identities identity ON identity.id=conversation.channel_identity_id AND identity.channel='telegram'
         LEFT JOIN telegram_customer_consents consent ON consent.identity_id=identity.id
-        ORDER BY conversation.updated_at DESC,conversation.id LIMIT 50`),
+        ORDER BY conversation.updated_at DESC,conversation.id LIMIT 50`,[TELEGRAM_CONSENT_NOTICE_VERSION]),
       pool.query(`SELECT run.run_id,run.conversation_id,run.source_turn_id,run.workflow_type,run.workflow_version,run.directive,run.status,run.started_at,run.duration_ms,run.error_category,run.node_path,
           CASE WHEN turn.bookai_route_json->>'type' IN ('booking','status','repair_guidance','human_help','unknown') THEN turn.bookai_route_json->>'type' END AS decision_route,
           CASE WHEN turn.bookai_route_json->'classification'->>'source' IN ('rule','model','fallback') THEN turn.bookai_route_json->'classification'->>'source' END AS classification_source
@@ -40,7 +41,7 @@ export function createAiOperationsService({pool,fixtureEnabled=false,workerHealt
       pool.query(`SELECT failure.*,review.reviewed_at FROM bookai_operation_failures failure
         LEFT JOIN bookai_failure_reviews review ON review.kind=failure.kind AND review.record_id=failure.record_id AND review.revision=failure.revision
         ORDER BY failure.updated_at DESC,failure.record_id LIMIT 50`),
-      pool.query("SELECT conversation_id,workflow_id,workflow_status,scope_matches,inactivity_deadline,updated_at FROM bookai_booking_draft_summary ORDER BY updated_at DESC,workflow_id LIMIT 50"),
+      pool.query("SELECT conversation_id,workflow_id,workflow_status,scope_matches,notice_version,inactivity_deadline,updated_at FROM bookai_booking_draft_summary ORDER BY updated_at DESC,workflow_id LIMIT 50"),
     ]);
     const worker=workerHealth().status;
     const componentNames=["redis","turn_assembly","outbox","media_processing"];
@@ -57,7 +58,7 @@ export function createAiOperationsService({pool,fixtureEnabled=false,workerHealt
       turns:countRows(turns),outbox:countRows(outbox),escalations:countRows(escalations),
       conversations:conversations.rows.map(row=>({conversationId:row.id,status:row.status,generation:row.generation,consent:row.consent,requiresBookingReview:row.requires_booking_review,updatedAt:row.updated_at.toISOString()})),
       drafts:drafts.rows.map(row=>({conversationId:row.conversation_id,workflowId:row.workflow_id,
-        status:row.workflow_status,scopeMatches:row.scope_matches,updatedAt:row.updated_at.toISOString(),inactivityDeadline:row.inactivity_deadline.toISOString()})),
+        status:row.workflow_status,scopeMatches:row.scope_matches&&row.notice_version===TELEGRAM_CONSENT_NOTICE_VERSION,updatedAt:row.updated_at.toISOString(),inactivityDeadline:row.inactivity_deadline.toISOString()})),
       failures:failures.rows.map(row=>({kind:row.kind,recordId:row.record_id,conversationId:row.conversation_id,category:row.category,state:row.state,updatedAt:row.updated_at.toISOString(),revision:row.revision,reviewedAt:row.reviewed_at?.toISOString()??null})),
       runs:runs.rows.map(row=>({runId:row.run_id,conversationId:row.conversation_id,sourceTurnId:row.source_turn_id,
         workflowType:row.workflow_type,workflowVersion:row.workflow_version,directive:row.directive,status:row.status,

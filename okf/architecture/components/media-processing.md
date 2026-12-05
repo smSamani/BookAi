@@ -6,8 +6,8 @@ resource: ../../../server/services/mediaProcessingService.js
 tags: [architecture, media, multimodal, security, queue, postgres]
 status: stable
 generated:
-  by: openai-codex/gpt-5
-  at: 2026-08-06T00:00:00Z
+  by: openai/gpt-6.2
+  at: 2026-12-05T11:13:00Z
 sources:
   - id: media-foundation-doc
     resource: ../../../docs/architecture/media-processing-foundation.md
@@ -84,3 +84,7 @@ signature-required processable media, safe filename handling, and separate quara
 by the foundation. No OCR, speech-to-text vendor, vision, document parsing, Agent routing, Outbox, customer
 reply, or semantic conversation grouping exists here. P5-T01D separately consumes completed media results
 as generated normalized parts; it preserves the original media part and does not add a provider or model.
+
+## BookAi Telegram fixture (M11)
+
+Private post-consent PDFs with matching bounded MIME/extension/header are supported via the existing internal safe-metadata branch. Sender names and raw provider references are excluded, fixed filename document.pdf, no parse/render/OCR/model access to PDF bytes. Protected temporary fixture files follow current retention. See [transport](telegram-customer-transport.md) and [retention policy](bookai-retention.md). Production malware scanning and legal retention approval are not implemented.
