@@ -17,6 +17,8 @@ The imported plans and technical contracts preserve historical identifiers. For 
 
 ## Knowledge areas
 
+- [architecture/components/bookai-retention.md](architecture/components/bookai-retention.md) — offline fixture checkpoint cleanup, holds and record-class policy.
+
 - [architecture/components/telegram-customer-inbox-consent.md](architecture/components/telegram-customer-inbox-consent.md) — durable consent, inbox, fixture webhook and authorized mock Outbox.
 
 - [architecture/components/telegram-customer-transport.md](architecture/components/telegram-customer-transport.md) — dedicated authenticated customer Bot API adapter foundation.

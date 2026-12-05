@@ -81,7 +81,7 @@ describe("P6-T07 PostgreSQL conversation language persistence", {
     assert.equal((await repositories.conversationRepository.findConversationById(conversationId)).language, "tr");
   });
 
-  test("keeps two customer conversations isolated and enforces compare-and-set", async () => {
+  test("keeps two customer conversations isolated and enforces compare-and-set", { timeout: 15_000 }, async () => {
     const firstId = await createConversation(repositories, "tr");
     const secondId = await createConversation(repositories, "en");
     const service = createConversationLanguageService({ repository: repositories.conversationRepository });
@@ -93,9 +93,22 @@ describe("P6-T07 PostgreSQL conversation language persistence", {
     assert.equal((await repositories.conversationRepository.findConversationById(secondId)).language, "en");
 
     const raceId = await createConversation(repositories, "race");
+    // Both writes must be based on the same persisted snapshot; scheduling
+    // Promise.all alone does not guarantee this overlap under CI load.
+    const repository = repositories.conversationRepository;
+    const barrier = Promise.withResolvers();
+    let arrivals = 0;
+    const racingService = createConversationLanguageService({ repository: {
+      findConversationById: (...args) => repository.findConversationById(...args),
+      async updateConversationLanguage(...args) {
+        if (++arrivals === 2) barrier.resolve();
+        await barrier.promise;
+        return repository.updateConversationLanguage(...args);
+      },
+    } });
     const race = await Promise.allSettled([
-      service.resolveForTurn({ conversationId: raceId, normalizedTurn: turn(raceId, "English please"), now: at(10) }),
-      service.resolveForTurn({ conversationId: raceId, normalizedTurn: turn(raceId, "Türkçe lütfen"), now: at(10) }),
+      racingService.resolveForTurn({ conversationId: raceId, normalizedTurn: turn(raceId, "English please"), now: at(10) }),
+      racingService.resolveForTurn({ conversationId: raceId, normalizedTurn: turn(raceId, "Türkçe lütfen"), now: at(10) }),
     ]);
     assert.equal(race.filter((item) => item.status === "fulfilled").length, 1);
     assert.equal(race.filter((item) => item.status === "rejected").length, 1);

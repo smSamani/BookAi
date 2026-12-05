@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { createTurnAssemblyService } from "../services/turnAssembly.js";
 import { resolveTurnAssemblyConfig } from "../config/turnAssembly.js";
 import { Usage } from "@openai/agents-core";
+import { createBookAiFixtureRetentionService } from "../services/bookAiFixtureRetentionService.js";
+import { createInitialBookingWorkflowState } from "../../agent/src/booking/state.js";
 import { createBookAiTurnProcessor } from "../services/bookAiTurnProcessor.js";
 import { createAgentToolGateway } from "../../agent/src/tools/gateway.js";
 import { resolveToolGatewayConfig } from "../../agent/src/tools/config.js";
@@ -539,6 +541,48 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
       await new Promise(resolve => server.close(resolve));
       await runtime.close();
     }
+  });
+
+  it("previews and purges only obsolete, aged, unheld fixture checkpoints while retaining source and booking evidence", async () => {
+    const now=new Date("2027-03-01T00:00:00Z"),old=new Date(now.getTime()-31*86400000);
+    const categories=["eligible","held","current","recent","authorized","pending"];
+    const fixtures={};
+    for (const [index,category] of categories.entries()){
+      const fixture=await grantAndTurn(210001+index,100+index*10);
+      const time=category==="recent"?now:old;
+      const state=createInitialBookingWorkflowState({conversationId:fixture.conversation.id,clock:()=>time});
+      const grant=await consentRepo.find(fixture.identity.id);
+      await database.pool.query("INSERT INTO bookai_agent_workflow_states(conversation_id,consent_epoch,automation_generation,workflow_type,workflow_id,state_json,last_turn_id,updated_at) VALUES($1,$2,'0','booking',$3,$4,$5,$6)",
+        [fixture.conversation.id,String(grant.lastCommandSequence),state.workflowId,state,fixture.turnId,time]);
+      if(category!=="current")await repos.conversationRepository.updateConversationStatus(fixture.conversation.id,"paused_for_human");
+      if(category!=="pending")await database.pool.query("UPDATE normalized_turns SET status='completed',completed_at=now() WHERE id=$1",[fixture.turnId]);
+      if(category==="held")await database.pool.query("INSERT INTO bookai_retention_holds(conversation_id) VALUES($1)",[fixture.conversation.id]);
+      if(category==="authorized")await database.pool.query("UPDATE normalized_turns SET bookai_booking_authorization_json=$2 WHERE id=$1",[fixture.turnId,{fixture:true}]);
+      fixtures[category]=fixture;
+    }
+    const retention=createBookAiFixtureRetentionService({pool:database.pool,clock:()=>now});
+    await assert.rejects(retention.purge(),/confirmation/);
+    const wrongSchema=createBookAiFixtureRetentionService({pool:{async connect(){
+      const client=await database.pool.connect();
+      await client.query("SET search_path TO public");
+      return client;
+    }},clock:()=>now});
+    await assert.rejects(wrongSchema.purge({confirmed:true}),/test database schema|generated/);
+    const preview=await retention.preview({limit:1});
+    assert.equal(preview.mode,"preview");
+    assert.deepEqual(preview.checkpoints.map(item=>item.conversationId),[fixtures.eligible.conversation.id]);
+    assert.equal(Object.hasOwn(preview.checkpoints[0],"state_json"),false);
+    assert.equal((await database.pool.query("SELECT count(*)::int AS count FROM bookai_agent_workflow_states")).rows[0].count,6);
+    // A hold placed after preview prevents deletion on explicit apply.
+    await database.pool.query("INSERT INTO bookai_retention_holds(conversation_id) VALUES($1)",[fixtures.eligible.conversation.id]);
+    assert.deepEqual((await retention.purge({confirmed:true})).checkpoints,[]);
+    await database.pool.query("DELETE FROM bookai_retention_holds WHERE conversation_id=$1",[fixtures.eligible.conversation.id]);
+    assert.deepEqual((await retention.purge({confirmed:true})).checkpoints,preview.checkpoints);
+    assert.deepEqual((await retention.purge({confirmed:true})).checkpoints,[]);
+    assert.equal((await database.pool.query("SELECT count(*)::int AS count FROM bookai_agent_workflow_states")).rows[0].count,5);
+    assert.equal((await database.pool.query("SELECT count(*)::int AS count FROM bookai_checkpoint_retention_events")).rows[0].count,1);
+    assert.equal((await database.pool.query("SELECT count(*)::int AS count FROM normalized_turns")).rows[0].count,6);
+    assert.ok((await database.pool.query("SELECT bookai_booking_authorization_json FROM normalized_turns WHERE id=$1",[fixtures.authorized.turnId])).rows[0].bookai_booking_authorization_json);
   });
 
   it("protects AI Operations by role and fences stale automation across human takeover", {timeout:30000}, async()=>{
