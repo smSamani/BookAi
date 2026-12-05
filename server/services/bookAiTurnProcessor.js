@@ -170,6 +170,11 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
             !membership.rows.every(row => Number.isSafeInteger(Number(row.sequence)) && Number(row.sequence)>reviewSequence)) {
             return { ok: false, error: { code: "BOOKING_CONFIRMATION_REQUIRED", retryable: false } };
           }
+          // A permanent Core fence is never another submission. Normal
+          // staff pause/release invalidates the historical workflow scope;
+          // this is an additional fail-closed check before any new marker.
+          const fenced=await client.query("SELECT 1 FROM booking_idempotency_records WHERE idempotency_key=$1 AND status='fenced'",[context.idempotencyKey]);
+          if(fenced.rowCount)return {ok:false,error:{code:"BOOKING_CONFIRMATION_REQUIRED",retryable:false}};
           const inputDigest=createHash("sha256").update(JSON.stringify(input)).digest("hex");
           const candidate={workflowId:priorBooking.workflowId,reviewVersion:priorBooking.review.reviewVersion,
             consentEpoch:grant.consentEpoch,automationGeneration:grant.automationGeneration,idempotencyKey:context.idempotencyKey,inputDigest,evaluatedAt};

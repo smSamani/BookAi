@@ -1,6 +1,7 @@
 # BookAi OKF Update Log
 
 ## 2026-12-05
+- **M15 Claude recheck**: continued booking after exact noncreation uses a fresh automation generation and workflow; permanent Core fence checked before reservation, with end-to-end synthetic regression and independent read-only review.
 - **M14 Claude recheck follow-up**: Core permanent noncreation fence (0035), old unverifiable reviews reopen, context CAS initial-row serialization, independent machine-readable test evidence and explicit suite-skip guard, safe staff snapshot and deadline bound.
 - **M13 Claude review remediation**: audited human takeover text view/reply (0034), exact paused grant/Outbox fencing, bounded lock wait and sanitized phase logging, explicit failed-notice restart/deep-link recovery; independent defensive re-review.
 - **M12 Claude review remediation**: exact per-authorization fixture Core review (0033), identity-wide hold, deterministic held-turn escalation, stricter required release fixture evidence; independent GPT regression review.

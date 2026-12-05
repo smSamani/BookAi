@@ -163,8 +163,15 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
         if(enqueueFault==="after"){enqueueFault=null;throw new Error("Synthetic failure after enqueue");}
         return result;
       }};
-      let workflowTime=Date.now();
-      const processor=createBookAiTurnProcessor({pool:database.pool,repositories:repos,model,gateway,clock:()=>new Date(workflowTime),
+      let workflowTime=Date.now(),failBookingBeforeCore=false,actualCreateCalls=0;
+      const fixtureGateway={...gateway,async invoke(tool,input,context){
+        if(tool==="create_booking"){
+          if(failBookingBeforeCore)return {ok:false,error:{code:"TOOL_CORE_API_UNAVAILABLE",retryable:false}};
+          actualCreateCalls++;
+        }
+        return gateway.invoke(tool,input,context);
+      }};
+      const processor=createBookAiTurnProcessor({pool:database.pool,repositories:repos,model,gateway:fixtureGateway,clock:()=>new Date(workflowTime),
         knowledgeGateway:{async getApprovedGuidance(){throw new Error("Not expected");}},
         customerResponseOutbox:responseOutbox,conversationLanguage:runtime.services.conversationLanguage,
         ticketDeduplication:runtime.services.ticketDeduplication,escalation:runtime.services.escalation});
@@ -312,6 +319,46 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
       assert.deepEqual(await runtime.services.aiOperations.resolveBookingReview({conversationId:b.conversation.id,staffUserId:reviewer.id,command:exactReview}),{sourceTurnId:confirmation.turnId,outcome:"created",duplicate:false});
       assert.equal((await database.pool.query("SELECT booking_reference FROM bookai_booking_review_resolutions WHERE source_turn_id=$1",[confirmation.turnId])).rows[0].booking_reference,reference);
       assert.equal(await count(),1);
+      // N5 regression: a real failed draft, exact noncreation review, and
+      // human release within the confirmation window must not revive the
+      // fenced key or old review. The new customer flow still requires a
+      // freshly delivered review followed by a fresh authored confirmation.
+      await runtime.services.aiOperations.changeAutomation({conversationId:b.conversation.id,staffUserId:reviewer.id,command:{operationId:randomUUID(),action:"release",expectedGeneration:"1",expectedStatus:"paused_for_human"}});
+      modelIntent="booking";
+      let failedDraft=await bookingTurn(draftText);
+      for(let i=0;i<6&&failedDraft.run.directive!=="SHOW_BOOKING_REVIEW";i++)failedDraft=await bookingTurn(answers[failedDraft.run.directive]);
+      assert.equal(failedDraft.run.directive,"SHOW_BOOKING_REVIEW");
+      failBookingBeforeCore=true;
+      const failedConfirmation=await bookingTurn("CONFIRM");
+      failBookingBeforeCore=false;
+      assert.equal(failedConfirmation.run.directive,"SAFE_FAILURE");
+      const oldAuthorization=(await database.pool.query("SELECT bookai_booking_authorization_json FROM normalized_turns WHERE id=$1",[failedConfirmation.turnId])).rows[0].bookai_booking_authorization_json;
+      assert.ok(oldAuthorization);
+      const oldState=(await database.pool.query("SELECT state_json FROM bookai_agent_workflow_states WHERE conversation_id=$1 AND automation_generation='2' AND workflow_type='booking'",[b.conversation.id])).rows[0].state_json;
+      assert.equal(oldState.status,"failed");
+      assert.equal(await count(),1);
+      await runtime.services.aiOperations.changeAutomation({conversationId:b.conversation.id,staffUserId:reviewer.id,command:{operationId:randomUUID(),action:"pause",expectedGeneration:"2",expectedStatus:"active"}});
+      assert.deepEqual(await runtime.services.aiOperations.resolveBookingReview({conversationId:b.conversation.id,staffUserId:reviewer.id,command:{operationId:randomUUID(),sourceTurnId:failedConfirmation.turnId,expectedGeneration:"3",outcome:"not_created"}}),{sourceTurnId:failedConfirmation.turnId,outcome:"not_created",duplicate:false});
+      assert.equal((await repos.idempotencyRepository.findByKey(oldAuthorization.idempotencyKey)).status,"fenced");
+      await runtime.services.aiOperations.changeAutomation({conversationId:b.conversation.id,staffUserId:reviewer.id,command:{operationId:randomUUID(),action:"release",expectedGeneration:"3",expectedStatus:"paused_for_human"}});
+      const createsBefore=actualCreateCalls;
+      const repeatedConfirmation=await bookingTurn("CONFIRM");
+      assert.equal(repeatedConfirmation.run.directive,"ASK_DEVICE");
+      assert.equal(actualCreateCalls,createsBefore);
+      assert.equal((await database.pool.query("SELECT bookai_booking_authorization_json FROM normalized_turns WHERE id=$1",[repeatedConfirmation.turnId])).rows[0].bookai_booking_authorization_json,null);
+      const freshState=(await database.pool.query("SELECT state_json FROM bookai_agent_workflow_states WHERE conversation_id=$1 AND automation_generation='4' AND workflow_type='booking'",[b.conversation.id])).rows[0].state_json;
+      assert.notEqual(freshState.workflowId,oldState.workflowId);
+      assert.equal((await runtime.services.aiOperations.overview()).conversations.find(c=>c.conversationId===b.conversation.id).requiresBookingReview,false);
+      let newReview=await bookingTurn(draftText);
+      for(let i=0;i<6&&newReview.run.directive!=="SHOW_BOOKING_REVIEW";i++)newReview=await bookingTurn(answers[newReview.run.directive]);
+      assert.equal(newReview.run.directive,"SHOW_BOOKING_REVIEW");
+      assert.equal(await count(),1);
+      const newConfirmed=await bookingTurn("CONFIRM");
+      assert.equal(newConfirmed.run.directive,"BOOKING_CREATED");
+      const newAuthorization=(await database.pool.query("SELECT bookai_booking_authorization_json FROM normalized_turns WHERE id=$1",[newConfirmed.turnId])).rows[0].bookai_booking_authorization_json;
+      assert.notEqual(newAuthorization.idempotencyKey,oldAuthorization.idempotencyKey);
+      assert.equal(actualCreateCalls,createsBefore+1);
+      assert.equal(await count(),2);
       // A separate chat escalates; the operator state changes while its first response is unsent.
       const beforeHuman=modelCalls;
       await send(200001,(lastSequence.get(200001)||0)+1,40,"I want to speak to a human");
@@ -327,7 +374,7 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
       assert.deepEqual(await processor.processReadyTurn(humanTurn),{outcome:"completed",route:"escalation_follow_up"});
       assert.equal((await database.pool.query("SELECT directive FROM local_agent_runs WHERE source_turn_id=$1",[humanTurn])).rows[0].directive,"ESCALATION_PENDING_ADMIN");
       assert.equal(modelCalls,beforeHuman);
-      assert.equal(await count(),1);
+      assert.equal(await count(),2);
       // A safety guidance decision preserves the approved warning and makes a separate durable ticket.
       await send(200001,(lastSequence.get(200001)||0)+1,41,"How do I open the battery on my phone?");
       const guidanceMessage=(await repos.messageRepository.listMessagesForConversation(a.conversation.id)).filter(m=>m.direction==="inbound").at(-1);
