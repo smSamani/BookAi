@@ -108,3 +108,5 @@
 
 - [integrations/gemini-voice.md](integrations/gemini-voice.md) — voice-note-to-repair-description via Gemini (OpenAI fallback).
 - [integrations/google-maps.md](integrations/google-maps.md) — the admin coverage map.
+
+- [OpenAI Agents SDK routing foundation](components/openai-agents-sdk-router.md) — target primary orchestration with legacy workflow migration still pending.

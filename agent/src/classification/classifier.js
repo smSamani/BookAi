@@ -152,6 +152,15 @@ export function createIntentClassifier({ config = resolveIntentClassifierConfig(
       return result;
     }
 
+    // Hard policy decisions cannot be overridden by an optional model.
+    if (ruleResult.reasonCodes.some((code) => [
+      "PROMPT_INJECTION", "SECURITY_BOUNDARY", "CONTENT_UNUSABLE", "EMPTY_INPUT", "MALFORMED_INPUT",
+    ].includes(code))) {
+      const result = safeFallback(classifierConfig, ruleResult.reasonCodes, ruleResult.confidence);
+      logDecision(input, result, startedAt, { timeout: false });
+      return result;
+    }
+
     if (!classifierConfig.modelEnabled || !provider) {
       const reason = ruleResult.reasonCodes.includes("EMPTY_INPUT")
         ? ruleResult.reasonCodes

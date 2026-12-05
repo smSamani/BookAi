@@ -17,6 +17,8 @@ The imported plans and technical contracts preserve historical identifiers. For 
 
 ## Knowledge areas
 
+- [architecture/components/openai-agents-sdk-router.md](architecture/components/openai-agents-sdk-router.md) — BookAi official Agents SDK migration foundation and trusted eligibility gate.
+
 - [project/](project/index.md) — what the product is, repo layout, open questions.
 - [architecture/](architecture/index.md) — system shape, components, data flows, external integrations.
 - [interfaces/](interfaces/index.md) — the REST API contract and core data models.

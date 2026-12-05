@@ -6,8 +6,8 @@ resource: ../../../agent/src/classification/classifier.js
 tags: [architecture, agent, classifier, multimodal, security, evaluation]
 status: stable
 generated:
-  by: openai-codex/gpt-5
-  at: 2026-08-10T07:07:35Z
+  by: openai/gpt-6.2
+  at: 2026-12-05T09:15:00Z
 sources:
   - id: classifier
     resource: ../../../agent/src/classification/classifier.js
@@ -111,3 +111,5 @@ business authority. The taxonomy remains unchanged and no provider is added.
 Focused classifier and evaluation tests pass with zero skips. The aggregate and Agent regression, build,
 lint, audits, and OKF validation are run as part of the P5-T03 completion gate. No production model
 credentials, customer data, or external model traffic is used.
+
+BookAi adds the [OpenAI Agents SDK routing foundation](openai-agents-sdk-router.md). Hard policy outcomes (security boundary, injection, unusable/empty/malformed content) do not reach a model. The legacy deterministic classifier is reused by the SDK route boundary; no production worker has been added.
