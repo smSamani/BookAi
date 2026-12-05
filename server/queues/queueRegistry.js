@@ -81,8 +81,12 @@ export class QueueRegistry {
       }
     };
     const sharedWorkerConnection = this.connectionManager.connection("worker");
+    // BullMQ duplicates this client for blocking BZPOPMIN (up to 10s
+    // plus its watchdog). Only its own dedicated client gets a longer
+    // command deadline; the shared worker client also renews shorter
+    // conversation locks and must retain the configured deadline.
     const workerConnection = typeof sharedWorkerConnection.duplicate === "function"
-      ? sharedWorkerConnection.duplicate()
+      ? sharedWorkerConnection.duplicate({commandTimeout:Math.max(this.config.commandTimeoutMs,15_000)})
       : sharedWorkerConnection;
     const ownsWorkerConnection = workerConnection !== sharedWorkerConnection;
     if (ownsWorkerConnection) this.workerConnections.add(workerConnection);

@@ -100,6 +100,8 @@ integrationTest("idle worker receives a fresh job without a blocking command tim
     const errors = [];
     const worker = await runtime.createWorker(QUEUE_NAMES.maintenance, async () => { processed++; return { ok: true }; }, { autorun: true });
     worker.on("error", error => errors.push(error));
+    assert.equal(runtime.manager.connection("worker").options.commandTimeout, 5000);
+    assert.equal(worker.opts.connection.options.commandTimeout, 15000);
     await worker.waitUntilReady();
     // Cross the former 5s IORedis command deadline on an idle blocking read.
     await new Promise(resolve => setTimeout(resolve, 6500));

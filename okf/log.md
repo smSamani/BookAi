@@ -1,7 +1,7 @@
 # BookAi OKF Update Log
 
 ## 2026-12-05
-- **M17 idle worker reliability**: safe worker-only 15s minimum Redis command timeout accommodates BullMQ blocking-read watchdog; actual idle fixture regression and independent review, no producer deadline change.
+- **M17 idle worker reliability**: dedicated BullMQ worker duplicate uses 15s minimum timeout for bounded blocking-read watchdog; shared conversation-lock client and producer deadlines unchanged, actual idle fixture regression and independent review.
 - **M16 supervised test bot transport**: separate explicit fixture command with exact dedicated bot identity, existing-webhook refusal, single-use private pairing, real Bot API text transport, local-only synthetic Core/model and existing consent/Outbox. Default mock remains unchanged. Claude defensive review identified duplicate HTTP acknowledgment liveness; exact accepted duplicate advances the polling offset. No production activation.
 - **M15 independent acceptance**: exact implementation commit 77f4d29 independently rechecked by Claude, no new or blocking findings, N5 closed; CI #21 passed. PROJECT_PROGRESS records scope and remaining production/product prerequisites. No runtime or production change.
 - **M15 Claude recheck**: continued booking after exact noncreation uses a fresh automation generation and workflow; permanent Core fence checked before reservation, with end-to-end synthetic regression and independent read-only review.
