@@ -56,8 +56,19 @@ node --test server/tests/bookai-fixture-runtime.test.js server/tests/bookai-fixt
 
 Use the PostgreSQL container's matching pg_dump/psql for backup/restore tests if client binaries are not installed. Where an explicit dedicated disposable Redis stop/start container is provisioned, run the two optional outage tests serially, never against shared/live service infrastructure. The standard main gate verifies queue/migration, full server and agent tests, dependency/secrets/privacy/evaluator checks; it does not assert live-provider cost/latency, staging smoke, production rollback or release-candidate readiness.
 
-The durable ledger in [PROJECT_PROGRESS.md](../../PROJECT_PROGRESS.md) contains verified milestone commits and review evidence. Roll back code by selecting a prior private commit in a separate working tree; for schema rollback rehearse restoring the separate synthetic backup, not reversing or rewriting applied migrations. Migrations 0024–0028 are additive; never downgrade a live schema in this task.
+The durable ledger in [PROJECT_PROGRESS.md](../../PROJECT_PROGRESS.md) contains verified milestone commits and review evidence. Roll back code by selecting a prior private commit in a separate working tree; for schema rollback rehearse restoring the separate synthetic backup, not reversing or rewriting applied migrations. Migrations 0024–0029 are additive; never downgrade a live schema in this task.
 
 Booking recovery: a route alone is not authority. The persisted exact authorization reservation binds review/version/consent/generation/input digest/idempotency before Core, permits same-operation replay only on current scope, and does not extend an unreserved stale review. A prior unresolved reservation fences automatic work across consent and human-control generations. A permitted staff member must verify actual Core outcome (with an authorized Core-booking staff member if needed) before acknowledging reviewed release. No automatic rerun or new booking is exposed. Generated demo DBs start fresh; do not automatically replay old pre-0028 in-flight fixture turns.
 
 Production activation, real account enrollment, provider safety testing, external observability, full retention/deletion policy and deployment remain out of authorization. Do not add live secrets, customer tokens/records, or publish this repository.
+
+
+## Optional synthetic voice and image coverage
+
+The automated fixture suite (not the interactive default seed) exercises bounded standalone voice notes and photos through the official mock getFile/file endpoint, protected local storage, fake transcription/image description and SDK turn consumption:
+
+```sh
+node --test server/tests/telegram-customer-media.test.js server/tests/media-processing-postgres.test.js
+```
+
+The runtime requires `MEDIA_PROCESSING_ENABLED=true`, `MEDIA_STORAGE_DRIVER=local`, a dedicated absolute temporary `MEDIA_STORAGE_LOCAL_ROOT`, and both `MEDIA_TRANSCRIPTION_PROVIDER=fake` and `MEDIA_IMAGE_DESCRIPTION_PROVIDER=fake`; the test manages those resources itself. Consent v2 is required. Documents, videos, voice captions and real provider processing are not supported in this fixture. Raw provider references are encrypted and scope-bound, then atomically revoked on terminal status, withdrawal or takeover; existing protected media retention rules apply to local fixture bytes.

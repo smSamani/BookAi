@@ -46,6 +46,8 @@ import { createPhase4AcceptanceProcessor } from "./services/phase4Acceptance.js"
 import { createKnowledgeService, createUnavailableKnowledgeService } from "./services/knowledgeService.js";
 import { createMediaProcessingService } from "./services/mediaProcessingService.js";
 import { createMediaProcessingRuntime } from "./services/mediaProcessingRuntime.js";
+import { createTelegramCustomerMediaSource } from "./media/source/telegramCustomerMediaSource.js";
+import { createTelegramMediaHandleProtector } from "./security/telegramMediaHandleProtector.js";
 import { createInboundMediaSource } from "./media/source/inboundMediaSource.js";
 import { createProtectedFileStorage, createUnavailableMediaStorage } from "./media/storage/protectedFileStorage.js";
 import { createFakeTranscriptionProvider, createUnavailableTranscriptionProvider } from "./media/providers/transcriptionProvider.js";
@@ -419,7 +421,7 @@ export async function createRuntime({ env = process.env, driver, pool: suppliedP
     const persistence = createRuntimePersistence({ driver: "postgres", repositories, pool });
     const checkReadiness = () => verifyPostgresReadiness(pool);
     whatsappAdapter = createWhatsAppAdapter({ env, config: config.whatsapp.adapter });
-    telegramCustomerAdapter = createTelegramCustomerAdapter({ config: config.telegramCustomer, fetchImpl: telegramCustomerFetch });
+    telegramCustomerAdapter = createTelegramCustomerAdapter({ config: config.telegramCustomer, fetchImpl: telegramCustomerFetch, mediaConfig: config.mediaProcessing });
     const telegramAdapter = createTelegramAdminAdapter({ env, config: config.telegram, fetchImpl: telegramAdminFetch });
     telegramAdminReply = createTelegramAdminReplyService({
       config: config.telegram,
@@ -491,6 +493,8 @@ export async function createRuntime({ env = process.env, driver, pool: suppliedP
     turnAssembly = config.turnAssembly.enabled
       ? createTurnAssemblyService({ pool, repositories, queueRuntime, config: config.turnAssembly })
       : createUnavailableTurnAssemblyService();
+    const telegramMediaProtector=config.telegramCustomer.enabled&&config.mediaProcessing.enabled
+      ?createTelegramMediaHandleProtector({key:config.recipientTarget.key}):undefined;
     if (config.mediaProcessing.enabled) {
       const mediaStorage = config.mediaProcessing.storageDriver === "local"
         ? createProtectedFileStorage({ root: config.mediaProcessing.storageRoot })
@@ -505,7 +509,7 @@ export async function createRuntime({ env = process.env, driver, pool: suppliedP
         pool,
         repositories,
         config: config.mediaProcessing,
-        source: createInboundMediaSource({ pool, adapter: whatsappAdapter }),
+        source: telegramMediaProtector ? createTelegramCustomerMediaSource({pool,adapter:telegramCustomerAdapter,protector:telegramMediaProtector}) : createInboundMediaSource({ pool, adapter: whatsappAdapter }),
         storage: mediaStorage,
         transcriptionProvider,
         imageDescriptionProvider,
@@ -537,7 +541,7 @@ export async function createRuntime({ env = process.env, driver, pool: suppliedP
       mediaProcessing: { service: mediaProcessing, runtime: mediaRuntime },
     });
     const telegramCustomerIngress = config.telegramCustomer.enabled
-      ? createTelegramCustomerIngressService({ pool, adapter: telegramCustomerAdapter, recipientTargetProtector, conversationProcessing, turnAssembly })
+      ? createTelegramCustomerIngressService({ pool, adapter: telegramCustomerAdapter, recipientTargetProtector, conversationProcessing, turnAssembly, mediaHandleProtector:telegramMediaProtector, mediaProcessing:{service:mediaProcessing,runtime:mediaRuntime} })
       : createUnavailableTelegramCustomerIngressService();
     outboxDispatcher = createOutboxDispatcher({
       config: config.outboxDispatcher,

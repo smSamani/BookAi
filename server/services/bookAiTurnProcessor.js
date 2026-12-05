@@ -315,7 +315,8 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
         const scoped=scopedGateway(turn,grant,bookingExpired?null:states.booking,workflowEvaluatedAt);
         if (stateSchemas[type]) {
           let previousState=states[type]||null;
-          if(previousState&&((type==="booking"&&bookingExpired)||(terminal[type].has(previousState.status)&&previousState.lastAppliedTurnId!==turn.id))) previousState=null;
+          const expired=previousState&&(type==="booking"?bookingExpired:Date.parse(workflowEvaluatedAt)>=Date.parse(previousState.expiresAt));
+          if(previousState&&(expired||(terminal[type].has(previousState.status)&&previousState.lastAppliedTurnId!==turn.id))) previousState=null;
           const args={normalizedTurn:turn,previousState,gateway:scoped,config:configs[type],clock:evaluationClock,knowledgeGateway};
           const result=type==="booking" ? await advanceBookingWorkflow(args)
             : type==="status" ? await advanceStatusWorkflow(args) : await advanceRepairGuidanceWorkflow(args);

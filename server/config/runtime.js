@@ -142,6 +142,10 @@ export function resolveRuntimeConfig({ env = process.env, driver: requestedDrive
     if (error instanceof MediaProcessingConfigurationError) throw new RuntimeConfigurationError(error.message, { cause: error });
     throw error;
   }
+  if (telegramCustomer.enabled && mediaProcessing.enabled &&
+    (mediaProcessing.storageDriver !== "local" || mediaProcessing.transcriptionProvider !== "fake" || mediaProcessing.imageDescriptionProvider !== "fake")) {
+    throw new RuntimeConfigurationError("Telegram customer fixture media requires protected local storage and explicitly fake providers.");
+  }
   if (mediaProcessing.enabled && driver !== "postgres") {
     throw new RuntimeConfigurationError("Media processing requires PostgreSQL persistence.");
   }

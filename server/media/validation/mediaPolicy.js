@@ -93,7 +93,33 @@ function imageDimensionsFromWebp(buffer) {
   return null;
 }
 
+// Read only the bounded JPEG header, never decode untrusted image bytes.
+function imageDimensionsFromJpeg(buffer) {
+  if(buffer[0]!==0xff||buffer[1]!==0xd8)return null;
+  const sof=new Set([0xc0,0xc1,0xc2,0xc3,0xc5,0xc6,0xc7,0xc9,0xca,0xcb,0xcd,0xce,0xcf]);
+  let offset=2;
+  while(offset<buffer.length){
+    if(buffer[offset++]!==0xff)return null;
+    while(buffer[offset]===0xff)offset++;
+    const marker=buffer[offset++];
+    if(marker===0xda||marker===0xd9)return null;
+    if(marker===0x01||(marker>=0xd0&&marker<=0xd7))continue;
+    if(offset+2>buffer.length)return null;
+    const length=buffer.readUInt16BE(offset);
+    if(length<2||offset+length>buffer.length)return null;
+    if(sof.has(marker)){
+      if(length<11)return null;
+      const components=buffer[offset+7];
+      if(![1,3,4].includes(components)||length!==8+3*components)return null;
+      return {height:buffer.readUInt16BE(offset+3),width:buffer.readUInt16BE(offset+5)};
+    }
+    offset+=length;
+  }
+  return null;
+}
+
 export function imageDimensions(buffer, signature) {
+  if (signature.format === "jpeg") return imageDimensionsFromJpeg(buffer);
   if (signature.format === "png") return imageDimensionsFromPng(buffer);
   if (signature.format === "webp") return imageDimensionsFromWebp(buffer);
   return null;

@@ -1,7 +1,7 @@
 ---
 type: Component
 title: Durable Telegram customer inbox, consent and Outbox
-description: Transactional private-text ingress, protected recipient, consent history, exact notice ordering, and mock dispatch authorization.
+description: Transactional private-message ingress, protected recipient, consent history, exact notice ordering, and mock dispatch authorization.
 resource: ../../../server/services/telegramCustomerIngressService.js
 status: draft
 tags: [architecture, backend, messaging, telegram, consent, privacy]
@@ -23,7 +23,7 @@ sources:
     title: Atomic delivery authorization at submission boundary
   - id: provider
     resource: ../../../server/integrations/telegram/customerAdapter.js
-    title: Bot-scoped direct text adapter and exact provider receipt
+    title: Bot-scoped direct message adapter and exact provider receipt
   - id: dispatch
     resource: ../../../server/services/outboundDeliveryService.js
     title: Channel-specific protected Outbox dispatch
@@ -42,8 +42,11 @@ The BookAi customer route POST /api/integrations/telegram/customer/webhook is di
 
 Authenticated raw JSON bytes are bounded before processing; webhook events are durably deduplicated by opaque event ID and payload hash. Only a direct private human sender resolves a Telegram identity and conversation. The recoverable recipient uses the existing AES-GCM identity/channel-associated envelope. The stable bot scope must match the adapter before dispatch; unconfigured channels are deferred rather than routed through a different transport.
 
-The consent repository stores pending/granted/withdrawn state and immutable command audit. First contact produces one fixed, versioned synthetic-data consent notice via the PostgreSQL Outbox. It does not store pre-consent authored text. Grant requires an exact /consent command later in the private-chat sequence than an accepted notice. Stale command sequences cannot reverse newer decisions. /stop withdraws even when the conversation is blocked and requires new notice plus new opt-in for resumed consent.
+The consent repository stores pending/granted/withdrawn state and immutable command audit. First contact produces one fixed, versioned synthetic-data consent notice (v2 covers optional synthetic voice/photo processing) via the PostgreSQL Outbox. It does not store pre-consent authored text. Grant requires an exact /consent command later in the private-chat sequence than an accepted notice. Stale command sequences cannot reverse newer decisions. /stop withdraws even when the conversation is blocked and requires new notice plus new opt-in for resumed consent.
 
 Post-consent inbound messages carry the current consent epoch. Customer Outbox messages must carry the same epoch in canonical metadata, verified with active conversation and consent in the PostgreSQL submission-start transaction; the pending, exact notice is the only exception. An already-submitted send may complete after withdrawal or pause; it cannot be unsent and ambiguous results are not automatically retried. Old response epochs cannot send after a later opt-in. Future agent consumption MUST compare every persisted source message's epoch with the current trusted grant before routing or side effects.
 
 This milestone implements a real isolated database/HTTP/mocked delivery path; no live customer bot, no production consumer, no automatic booking or status routing. The subsequent response adaptation derives original consent from all persisted source-turn memberships for both fixed responses and independently accepted operator answers; cross-customer or stale consent does not enqueue.
+
+
+M6 optional media handles are created only inside the same current-consent transaction as the inbound message, and never before opt-in. Withdrawal and takeover revoke fetchable media references; terminal jobs clear them as part of the same database transaction. See [Telegram customer transport](telegram-customer-transport.md). No customer media is sent to a live processing service.

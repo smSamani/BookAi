@@ -11,6 +11,7 @@ import { resolveMediaProcessingConfig } from "../config/mediaProcessing.js";
 import { createProtectedFileStorage } from "../media/storage/protectedFileStorage.js";
 import { createFakeImageDescriptionProvider } from "../media/providers/imageDescriptionProvider.js";
 import { createFakeTranscriptionProvider } from "../media/providers/transcriptionProvider.js";
+import { MediaProcessingError } from "../media/errors.js";
 import { createMediaProcessingService } from "../services/mediaProcessingService.js";
 import { createMediaDeletionService } from "../services/mediaDeletionService.js";
 import { createMediaRetentionService } from "../services/mediaRetentionService.js";
@@ -110,6 +111,28 @@ describe("media processing PostgreSQL integration", { skip: availability.availab
     const outcomes = await Promise.all([service.processJob(prepared.job.id), service.processJob(prepared.job.id)]);
     assert.equal(outcomes.filter((item) => item.outcome === "completed").length, 1);
     assert.equal(sourceCalls, 1);
+  });
+
+  it("fails closed when final locked media authorization is revoked after provider output",async()=>{
+    const fixture=await insertVoiceMessage(database,"final-grant");
+    let lockedChecks=0;
+    const service=createMediaProcessingService({pool:database.pool,repositories,config,storage,
+      source:{async open(){return {stream:Readable.from([fakeOgg()]),declaredMimeType:"audio/ogg",filename:"voice.ogg",durationMs:1000,
+        async assertCurrent(options){
+          if(options?.forUpdate){
+            lockedChecks++;
+            assert.ok(options.executor?.query);
+            const result=await options.executor.query("SELECT current_schema() AS schema");
+            assert.match(result.rows[0].schema,/^ifixnow_test_/);
+            throw new MediaProcessingError("media_provider_unavailable","Synthetic revoked grant.",{retryable:false});
+          }
+        }}}},
+      transcriptionProvider:createFakeTranscriptionProvider(),imageDescriptionProvider:createFakeImageDescriptionProvider(),
+    });
+    const prepared=await service.prepareInboundMessage({message:{id:fixture.messageId,contentType:"voice"},declaredMimeType:"audio/ogg"});
+    assert.equal((await service.processJob(prepared.job.id)).outcome,"quarantined");
+    assert.equal(lockedChecks,1);
+    assert.equal(Number((await database.pool.query("SELECT count(*) FROM media_processing_results WHERE media_asset_id=$1",[prepared.asset.id])).rows[0].count),0);
   });
 
   it("owns retry and exhaustion in PostgreSQL instead of BullMQ", async () => {

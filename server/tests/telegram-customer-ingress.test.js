@@ -246,6 +246,10 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
       assert.equal(await count(),1);
       assert.deepEqual(await processor.processReadyTurn(confirmation.turnId),{outcome:"noop"});
       assert.equal(await count(),1);
+      const reference=(await database.pool.query("SELECT reference FROM bookings")).rows[0].reference;
+      const lookup=await bookingTurn(`Check my booking ${reference}`,true,false,"status");
+      assert.equal(lookup.run.directive,"SHOW_PUBLIC_STATUS");
+      assert.equal(await count(),1);
       // A genuinely new booking draft expires after the existing 24h policy.
       modelIntent="booking";
       const draftText="I need an iPhone 15 screen repair for pickup in 34000. My name is Fixture Customer and my phone is +900000000000";

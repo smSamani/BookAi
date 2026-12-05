@@ -133,9 +133,18 @@ integrationTest("stable job IDs prevent duplicate waiting jobs", async () => {
     const first = await runtime.addJob(queueName, "test-dedupe", { recordType: "test", recordId: "dedupe" }, { jobId });
     const second = await runtime.addJob(queueName, "test-dedupe", { recordType: "test", recordId: "dedupe" }, { jobId });
     assert.equal(first.id, second.id);
-    const worker = await runtime.createWorker(queueName, async () => ({ ok: true }), { autorun: true, name: "test-dedupe-worker" });
-    await waitForJobEvent(worker, "completed", first.id);
-    assert.equal((await runtime.getQueue(queueName).getJobCounts("waiting")).waiting, 0);
+    // The job is already waiting. Register the completion observer before
+    // starting the worker so a fast fixture cannot finish before subscription.
+    const worker = await runtime.createWorker(queueName, async () => ({ ok: true }), { autorun: false, name: "test-dedupe-worker" });
+    const completed = waitForJobEvent(worker, "completed", first.id);
+    const running = worker.run();
+    try {
+      await Promise.race([completed, running.then(() => { throw new Error("Fixture worker stopped before completion."); })]);
+      assert.equal((await runtime.getQueue(queueName).getJobCounts("waiting")).waiting, 0);
+    } finally {
+      await worker.close();
+      await running;
+    }
   });
 });
 
@@ -166,7 +175,7 @@ integrationTest("a worker can be closed and restarted without changing the queue
   await withIntegrationRuntime(async ({ runtime, config }) => {
     const firstWorker = await runtime.createWorker(QUEUE_NAMES.maintenance, async () => ({ ok: true }), { autorun: true, name: "test-restart-worker-1" });
     await firstWorker.waitUntilReady();
-    await firstWorker.close(true);
+    await firstWorker.close();
     const secondWorker = await runtime.createWorker(QUEUE_NAMES.maintenance, async (job) => ({ id: job.data.recordId }), { autorun: true, name: "test-restart-worker-2" });
     const completed = waitForNextJobEvent(secondWorker, "completed");
     await runtime.addJob(QUEUE_NAMES.maintenance, "test-restart", { recordType: "test", recordId: "restart" }, { jobId: `restart-${randomUUID()}` });

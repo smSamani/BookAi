@@ -8,7 +8,7 @@ import { telegramError } from "../integrations/telegram/errors.js";
 import { redactSensitiveText } from "../security/redaction.js";
 
 const CHANNEL = "telegram";
-const NOTICE = "Welcome to BookAi. We use automated assistance to help with repair bookings and tracking. You may request human support. Only provide information needed for your repair; do not send passwords or payment details. Reply /consent to allow automated assistance or /stop to withdraw. This is an isolated demo; use fictional information only.";
+const NOTICE = "Welcome to BookAi. We use automated assistance to help with repair bookings and tracking. You may request human support. Only provide information needed for your repair; in this fixture, optional photo or voice messages may receive synthetic automated processing. Do not send identity documents, personal photos, passwords or payment details. Reply /consent to allow automated assistance or /stop to withdraw. This is an isolated demo; use fictional information only.";
 const DECODER = new TextDecoder("utf-8", { fatal: true });
 const MAX_BODY = 256 * 1024;
 
@@ -37,7 +37,7 @@ async function queueNotice(repos, { conversationId, identityId, eventId, at }) {
 /** Persist-first and no transport side effects. Raw webhook replies contain only
  * safe acknowledgement flags. A later worker owns all sends. */
 export function createTelegramCustomerIngressService({ pool, adapter, recipientTargetProtector,
-  conversationProcessing, turnAssembly, clock = () => Date.now(), logger } = {}) {
+  conversationProcessing, turnAssembly, mediaProcessing, mediaHandleProtector, clock = () => Date.now(), logger } = {}) {
   if (!pool?.connect || !adapter?.acceptWebhook || !recipientTargetProtector?.protect) {
     throw new TypeError("PostgreSQL, authenticated customer adapter and recipient protector are required.");
   }
@@ -81,6 +81,8 @@ export function createTelegramCustomerIngressService({ pool, adapter, recipientT
       if (command === "stop") {
         await consentRepo.record({ identityId: identity.id, status: "withdrawn", noticeOutboxId: consent?.noticeOutboxId,
           sequence, inboundEventId: eventId, command, at });
+        await client.query(`UPDATE telegram_customer_media_handles handle SET file_id_ciphertext=NULL
+          FROM conversations conversation WHERE handle.conversation_id=conversation.id AND conversation.channel_identity_id=$1`,[identity.id]);
         await finish();
         return { ignored: true };
       }
@@ -95,7 +97,7 @@ export function createTelegramCustomerIngressService({ pool, adapter, recipientT
         && conversation.status === "active") {
         const noticeOutboxId = await queueNotice(repos, { conversationId: conversation.id, identityId: identity.id, eventId, at });
         consent = await consentRepo.record({ identityId: identity.id, status: "pending", noticeOutboxId,
-          sequence, inboundEventId: eventId, command: command === "text" ? "notice" : command, at });
+          sequence, inboundEventId: eventId, command: ["text","media"].includes(command) ? "notice" : command, at });
         await finish();
         return { ignored: true };
       }
@@ -109,28 +111,48 @@ export function createTelegramCustomerIngressService({ pool, adapter, recipientT
         return { ignored: true };
       }
       // No authored customer content is stored before consent or after withdrawal.
-      if (command !== "text" || consent?.status !== "granted" || consent.noticeVersion !== TELEGRAM_CONSENT_NOTICE_VERSION) {
+      if (!["text","media"].includes(command) || consent?.status !== "granted" || consent.noticeVersion !== TELEGRAM_CONSENT_NOTICE_VERSION) {
         await finish(); return { ignored: true };
       }
+      const media=normalized.media;
+      if(media&&(!mediaProcessing?.service?.enabled||!mediaHandleProtector||conversation.status!=="active")){await finish();return {ignored:true};}
       const body = redactSensitiveText(normalized.text);
       const automation = await client.query("SELECT automation_generation::text AS generation FROM conversations WHERE id=$1",[conversation.id]);
       const automationGeneration = automation.rows[0]?.generation;
       if (automationGeneration === undefined) throw repositoryConflict("Telegram conversation generation is unavailable.");
       const input = {
-        channel: CHANNEL, conversationId: conversation.id, direction: "inbound", contentType: "text", senderType: "customer",
+        channel: CHANNEL, conversationId: conversation.id, direction: "inbound", contentType: media?.contentType||"text", senderType: "customer",
         senderRole: "customer", senderChannelIdentityId: identity.id, body, sanitizedText: body,
-        metadata: { connector: "telegram_customer", consentEpoch: String(consent.lastCommandSequence), channelSequence: String(sequence), automationGeneration, ...(normalized.replyToExternalMessageId ? { replyToExternalMessageId: normalized.replyToExternalMessageId } : {}) },
+        metadata: { connector: "telegram_customer", consentEpoch: String(consent.lastCommandSequence), channelSequence: String(sequence), automationGeneration, ...(media?.mimeType?{mediaMimeType:media.mimeType}:{}), ...(media?.durationMs?{mediaDurationMs:media.durationMs}:{}), ...(normalized.replyToExternalMessageId ? { replyToExternalMessageId: normalized.replyToExternalMessageId } : {}) },
         externalMessageId: normalized.externalMessageId, status: "received", createdAt: at, updatedAt: at,
       };
       const message = await repos.messageRepository.createInboundMessageIdempotent(input);
-      if (message.message.conversationId !== conversation.id || message.message.senderChannelIdentityId !== identity.id || message.message.body !== body) {
+      if (message.message.conversationId !== conversation.id || message.message.senderChannelIdentityId !== identity.id || message.message.body !== body || message.message.contentType!==input.contentType) {
         throw repositoryConflict("Telegram message conflicts with existing content.");
+      }
+      let mediaJobId;
+      if(media){
+        const digest=createHash("sha256").update(media.fileId).digest("hex");
+        const scope={botScope:normalized.botScope,conversationId:conversation.id,messageId:message.message.id,
+          consentEpoch:String(consent.lastCommandSequence),automationGeneration};
+        if(message.created){
+          await client.query(`INSERT INTO telegram_customer_media_handles(message_id,conversation_id,bot_scope,consent_epoch,automation_generation,file_id_ciphertext,file_id_digest,created_at)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,[scope.messageId,scope.conversationId,scope.botScope,scope.consentEpoch,scope.automationGeneration,mediaHandleProtector.protect(media.fileId,scope),digest,at]);
+          const prepared=await mediaProcessing.service.prepareInboundMessage({message:message.message,declaredMimeType:media.mimeType,repositories:repos});
+          mediaJobId=prepared.job?.id;
+        }else{
+          const prior=await client.query("SELECT file_id_digest FROM telegram_customer_media_handles WHERE message_id=$1",[scope.messageId]);
+          if(prior.rows[0]?.file_id_digest!==digest)throw repositoryConflict("Telegram media conflicts with the existing message.");
+        }
       }
       if (message.created) await repos.conversationRepository.updateConversationActivity(conversation.id, { inboundAt: at, updatedAt: at });
       await finish(message.message.id);
-      return { duplicate: !message.created, ...(message.created && conversation.status === "active" ? { conversationId: conversation.id, messageId: message.message.id } : {}) };
+      return { duplicate: !message.created, mediaJobId, ...(message.created && conversation.status === "active" ? { conversationId: conversation.id, messageId: message.message.id } : {}) };
     });
     // Never enqueue until transaction commit; a failed wake is recoverable by the existing durable scanner.
+    if(result.mediaJobId&&mediaProcessing?.runtime?.enqueue){
+      try{await mediaProcessing.runtime.enqueue(result.mediaJobId);}catch{logger?.warn?.("telegram_customer_media_wake_deferred");}
+    }
     if (result.messageId) {
       try {
         if (turnAssembly?.enabled) await turnAssembly.enqueueMessage({ conversationId: result.conversationId, messageId: result.messageId });

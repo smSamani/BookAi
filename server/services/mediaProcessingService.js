@@ -71,7 +71,7 @@ export function createMediaProcessingService({
 
   async function atomic(callback) {
     if (!pool) return callback(repositories);
-    return withTransaction(pool, async (client) => callback(createPostgresRepositories({ client })));
+    return withTransaction(pool, async (client) => callback(createPostgresRepositories({ client }),client));
   }
 
   async function prepareInboundMessage({ message, declaredMimeType, expiresAt, repositories: scopedRepositories } = {}) {
@@ -94,9 +94,18 @@ export function createMediaProcessingService({
     return { created: assetResult.created || jobResult.created, asset: assetResult.asset, job: jobResult.job };
   }
 
-  async function finalizeSuccess({ job, asset, validation, result, resultType, providerName, providerModel }) {
+  async function withStoredStream(assetId,callback) {
+    const stream=await storage.open({assetId});
+    try{return await callback(stream);}
+    finally{stream.destroy?.();}
+  }
+
+  async function finalizeSuccess({ job, asset, validation, result, resultType, providerName, providerModel, assertCurrent }) {
     const completedAt = nowDate(clock);
-    await atomic(async (tx) => {
+    await atomic(async (tx,client) => {
+      // Final generated result and terminal handle revocation share the same
+      // transaction as the locked current customer grant.
+      await assertCurrent?.({executor:client,forUpdate:true});
       const txAsset = tx.mediaAssetRepository;
       const txJob = tx.mediaProcessingJobRepository;
       const txResult = tx.mediaProcessingResultRepository;
@@ -155,6 +164,7 @@ export function createMediaProcessingService({
       if (existing) {
         await assets.markCompleted(asset.id);
         await jobs.complete(job.id, { resultSummary: { resultType: existing.resultType }, providerName: existing.providerName, providerModel: existing.providerModel });
+        await source.release?.({messageId:asset.messageId}).catch(()=>undefined);
         return { outcome: "already_completed", jobId: job.id };
       }
       if (!["voice", "image", "document"].includes(asset.contentType)) throw new MediaProcessingError("media_unsupported_type", "The media type is not supported for processing.", { quarantine: true });
@@ -189,6 +199,9 @@ export function createMediaProcessingService({
       await assets.updateValidation(asset.id, { processingStatus: "validating", updatedAt: nowDate(clock) });
       const signature = detectSignature(header);
       const dimensions = asset.contentType === "image" ? imageDimensions(header, signature) : null;
+      if(opened.requiresImageDimensions&&asset.contentType==="image"&&!dimensions){
+        throw new MediaProcessingError("media_dimensions_exceeded","Image dimensions could not be validated safely.",{quarantine:true});
+      }
       const validation = validateDownloadedMedia({
         contentType: asset.contentType,
         declaredMimeType: opened.declaredMimeType || asset.declaredMimeType,
@@ -214,6 +227,7 @@ export function createMediaProcessingService({
         processingStatus: "stored",
         updatedAt: nowDate(clock),
       });
+      await opened.assertCurrent?.();
       await assets.markProcessing(asset.id);
       let result;
       let resultType;
@@ -221,7 +235,7 @@ export function createMediaProcessingService({
       let providerModel = null;
       if (asset.contentType === "voice") {
         result = validateTranscriptionResult(await withDeadline(
-          async (signal) => transcriptionProvider.transcribe({ assetId: asset.id, stream: await storage.open({ assetId: asset.id }), durationMs: validation.durationMs, sizeBytes: validation.sizeBytes, mimeType: validation.mimeType, processingVersion: config.processingVersion, signal }),
+          (signal) => withStoredStream(asset.id,stream=>transcriptionProvider.transcribe({ assetId: asset.id, stream, durationMs: validation.durationMs, sizeBytes: validation.sizeBytes, mimeType: validation.mimeType, processingVersion: config.processingVersion, signal })),
           { timeoutMs: config.providerTimeoutMs, code: "media_provider_timeout", message: "The transcription provider timed out." },
         ));
         resultType = "transcription";
@@ -229,7 +243,7 @@ export function createMediaProcessingService({
         providerModel = result.model;
       } else if (asset.contentType === "image") {
         result = validateImageDescriptionResult(await withDeadline(
-          async (signal) => imageDescriptionProvider.describe({ assetId: asset.id, stream: await storage.open({ assetId: asset.id }), mimeType: validation.mimeType, sizeBytes: validation.sizeBytes, dimensions, processingVersion: config.processingVersion, signal }),
+          (signal) => withStoredStream(asset.id,stream=>imageDescriptionProvider.describe({ assetId: asset.id, stream, mimeType: validation.mimeType, sizeBytes: validation.sizeBytes, dimensions, processingVersion: config.processingVersion, signal })),
           { timeoutMs: config.providerTimeoutMs, code: "media_provider_timeout", message: "The image-description provider timed out." },
         ));
         resultType = "image_description";
@@ -239,16 +253,22 @@ export function createMediaProcessingService({
         result = { filename: opened.filename || null, mimeType: validation.mimeType, sizeBytes: bytes, processingVersion: config.processingVersion };
         resultType = "safe_metadata";
       }
-      return await finalizeSuccess({ job, asset, validation, result, resultType, providerName, providerModel });
+      await opened.assertCurrent?.();
+      const resultValue=await finalizeSuccess({ job, asset, validation, result, resultType, providerName, providerModel, assertCurrent:opened.assertCurrent });
+      await source.release?.({messageId:asset.messageId}).catch(()=>undefined);
+      return resultValue;
     } catch (error) {
       const safe = safeMediaError(error);
       await storage.delete({ assetId: asset.id }).catch(() => undefined);
       if (safe.quarantine || !safe.retryable) {
-        return quarantine(job, asset, safe);
+        const resultValue=await quarantine(job, asset, safe);
+        await source.release?.({messageId:asset.messageId}).catch(()=>undefined);
+        return resultValue;
       }
       await assets.updateValidation(asset.id, { processingStatus: "failed", storageProvider: "none", clearStorageReference: true, updatedAt: nowDate(clock) });
       const availableAt = new Date(nowDate(clock).getTime() + retryDelay(config, job.attemptCount));
       const next = await jobs.scheduleRetry(job.id, { availableAt, errorCode: sanitizeMediaError(safe), now: nowDate(clock) });
+      if(next.status==="dead_letter")await source.release?.({messageId:asset.messageId}).catch(()=>undefined);
       logger?.warn?.("media_processing_retry_scheduled", { failureCategory: sanitizeMediaError(safe) });
       return { outcome: next.status === "dead_letter" ? "dead_letter" : "retry_scheduled", code: sanitizeMediaError(safe) };
     }

@@ -34,7 +34,7 @@ The fully local fixture scenario can be run with the disposable test database an
 
 ```sh
 npm run demo:fixture -- --smoke --seed-booking
-node --test server/tests/bookai-fixture-runtime.test.js server/tests/bookai-fixture-worker.test.js server/tests/telegram-customer-ingress.test.js
+node --test server/tests/bookai-fixture-runtime.test.js server/tests/bookai-fixture-worker.test.js server/tests/telegram-customer-ingress.test.js server/tests/telegram-customer-media.test.js
 npm run verify:release -- --profile main
 ```
 

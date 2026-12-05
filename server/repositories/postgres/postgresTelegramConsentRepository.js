@@ -1,7 +1,7 @@
 import { requiredUuid, timestamp } from "./messagingValidation.js";
 import { repositoryConflict } from "../repositoryErrors.js";
 
-const NOTICE_VERSION = "telegram-consent-v1";
+const NOTICE_VERSION = "telegram-consent-v2";
 const statuses = new Set(["pending", "granted", "withdrawn"]);
 const commands = new Set(["start", "consent", "stop", "notice"]);
 
