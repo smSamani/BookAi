@@ -162,14 +162,14 @@ export function createPostgresChannelIdentityRepository({ executor } = {}) {
                recipient_target_key_version = $3,
                recipient_target_algorithm = $4,
                recipient_target_updated_at = $5
-           WHERE id = $1 AND channel = 'whatsapp'
+           WHERE id = $1 AND channel IN ('whatsapp', 'telegram')
            RETURNING ${COLUMNS}`,
           [identityId, values.ciphertext, values.keyVersion, values.algorithm, values.updatedAt],
         );
         if (result.rows[0]) return channelIdentityRowToDomain(result.rows[0]);
         const existing = await executor.query("SELECT channel FROM channel_identities WHERE id = $1", [identityId]);
         if (!existing.rows[0]) throw repositoryNotFound("Channel identity");
-        throw repositoryConflict("Protected recipient targets are supported only for WhatsApp identities.");
+        throw repositoryConflict("Protected recipient targets are supported only for approved customer channels.");
       });
     },
 

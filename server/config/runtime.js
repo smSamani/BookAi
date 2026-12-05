@@ -10,6 +10,7 @@ import { MESSAGING_IDENTITY_ENCRYPTION_KEY_NAME } from "./secrets.js";
 import { OutboxDispatcherConfigurationError, resolveOutboxDispatcherConfig } from "./outboxDispatcher.js";
 import { ConversationProcessingConfigurationError, resolveConversationProcessingConfig } from "./conversationProcessing.js";
 import { Phase4AcceptanceConfigurationError, resolvePhase4AcceptanceConfig } from "./phase4Acceptance.js";
+import { resolveTelegramCustomerConfig } from "./telegramCustomer.js";
 import { resolveTelegramAdminConfig } from "./telegram.js";
 import { EscalationTimePolicyConfigurationError, resolveEscalationTimePolicyConfig } from "./escalationTimePolicy.js";
 import { MediaProcessingConfigurationError, resolveMediaProcessingConfig } from "./mediaProcessing.js";
@@ -103,6 +104,10 @@ export function resolveRuntimeConfig({ env = process.env, driver: requestedDrive
 
   const whatsappWebhook = resolveWhatsAppWebhookConfig({ env, productionLike });
   const telegram = resolveTelegramAdminConfig({ env, productionLike });
+  const telegramCustomer = resolveTelegramCustomerConfig({ env });
+  if (telegramCustomer.enabled && (driver !== "postgres" || !isTestEnvironment(env) || productionLike || !env.TEST_DATABASE_URL || databaseConfig?.purpose !== "test")) {
+    throw new RuntimeConfigurationError("Telegram customer transport is limited to explicit PostgreSQL test fixtures.");
+  }
   const httpSecurity = resolveHttpSecurityConfig({ env, productionLike, isTest: isTestEnvironment(env) });
   const queue = resolveQueueConfig({ env });
   let escalationTimePolicy;
@@ -144,6 +149,9 @@ export function resolveRuntimeConfig({ env = process.env, driver: requestedDrive
     throw new RuntimeConfigurationError("Media processing requires enabled Redis queue infrastructure.");
   }
   const whatsappAdapter = resolveWhatsAppAdapterConfig({ env, productionLike });
+  if (telegramCustomer.enabled && (whatsappAdapter.enabled || whatsappWebhook.enabled)) {
+    throw new RuntimeConfigurationError("Only one customer transport may be enabled.");
+  }
   let outboxDispatcher;
   try {
     outboxDispatcher = resolveOutboxDispatcherConfig({
@@ -151,6 +159,7 @@ export function resolveRuntimeConfig({ env = process.env, driver: requestedDrive
       driver,
       queue,
       whatsappAdapter,
+      telegramCustomer,
     });
   } catch (error) {
     if (error instanceof OutboxDispatcherConfigurationError) {
@@ -216,7 +225,7 @@ export function resolveRuntimeConfig({ env = process.env, driver: requestedDrive
     secretConfig = createSecretConfig({
       env,
       productionLike,
-      required: whatsappWebhook.enabled || outboxDispatcher.enabled ? [MESSAGING_IDENTITY_ENCRYPTION_KEY_NAME] : [],
+      required: whatsappWebhook.enabled || outboxDispatcher.enabled || telegramCustomer.enabled ? [MESSAGING_IDENTITY_ENCRYPTION_KEY_NAME] : [],
     });
   } catch (error) {
     if (error instanceof SecretConfigurationError) {
@@ -228,7 +237,7 @@ export function resolveRuntimeConfig({ env = process.env, driver: requestedDrive
   const recipientTarget = resolveRecipientTargetConfig({
     env,
     secrets: secretConfig,
-    protectedMessagingEnabled: whatsappWebhook.enabled || outboxDispatcher.enabled,
+    protectedMessagingEnabled: whatsappWebhook.enabled || outboxDispatcher.enabled || telegramCustomer.enabled,
   });
   if (driver === "json" && whatsappWebhook.enabled) {
     throw new RuntimeConfigurationError("JSON persistence mode cannot enable WhatsApp webhook ingress.");
@@ -263,6 +272,7 @@ export function resolveRuntimeConfig({ env = process.env, driver: requestedDrive
     recipientTarget,
     whatsapp: Object.freeze({ adapter: whatsappAdapter, webhook: whatsappWebhook }),
     telegram,
+    telegramCustomer,
     secretMetadata: secretConfig.metadata,
   };
   Object.defineProperty(config, "secretConfig", { value: secretConfig, enumerable: false });

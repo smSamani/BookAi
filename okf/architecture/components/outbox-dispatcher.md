@@ -6,8 +6,8 @@ resource: ../../../server/services/outboxDispatcher.js
 tags: [architecture, backend, messaging, outbox, redis, bullmq, whatsapp]
 status: draft
 generated:
-  by: openai-codex/gpt-5
-  at: 2026-08-04T14:40:27Z
+  by: openai/gpt-6.2
+  at: 2026-12-05T09:35:00Z
 sources:
   - id: dispatcher-doc
     resource: ../../../docs/architecture/outbox-dispatcher.md
@@ -115,3 +115,5 @@ This component does not implement ACK handling, media/voice delivery, Agent-gene
 customer replies, Telegram escalation, or a replay endpoint. P4-T08 now provides a separate inbound
 conversation-ordering boundary; it does not change this Outbox state machine. P4-T07 remains outside this
 component.
+
+BookAi adds exact Telegram customer adapter scope and channel-specific mock dispatch. The PostgreSQL submission boundary checks current grant epoch and active conversation, or the exact pending consent notice. Unconfigured transports are deferred; no WhatsApp fallback occurs. See [Telegram inbox and consent](telegram-customer-inbox-consent.md).

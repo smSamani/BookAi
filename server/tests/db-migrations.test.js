@@ -33,6 +33,7 @@ const migrationFiles = [
   "0021_escalation_time_policy.sql",
   "0022_local_agent_runs.sql",
   "0023_local_run_version_metadata.sql",
+  "0024_telegram_customer_consent.sql",
 ];
 
 async function readMigrationSql() {
@@ -97,7 +98,7 @@ describe("migration discovery and static safety", () => {
       first.map(({ filename, version, checksum }) => ({ filename, version, checksum })),
       second.map(({ filename, version, checksum }) => ({ filename, version, checksum })),
     );
-    assert.deepEqual(first.map(({ version }) => version), ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019", "0020", "0021", "0022", "0023"]);
+    assert.deepEqual(first.map(({ version }) => version), ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019", "0020", "0021", "0022", "0023", "0024"]);
   });
 
   it("rejects duplicate migration versions", async () => {

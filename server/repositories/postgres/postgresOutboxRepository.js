@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { repositoryConflict, repositoryNotFound, repositoryValidationError, withRepositoryErrors } from "../repositoryErrors.js";
 import { withTransaction } from "../../db/transaction.js";
+import { TELEGRAM_CONSENT_NOTICE_VERSION } from "./postgresTelegramConsentRepository.js";
 import { outboxRowToDomain } from "./mappers/messagingMapper.js";
 import {
   CHANNELS,
@@ -43,6 +44,7 @@ const COLUMNS = [
   "lease_expires_at",
   "processing_started_at",
   "send_phase",
+  "provider_message_sequence",
 ].join(", ");
 const QUALIFIED_COLUMNS = COLUMNS.split(", ").map((column) => `outbox.${column}`).join(", ");
 
@@ -410,7 +412,8 @@ export function createPostgresOutboxRepository({ executor, pool, client } = {}) 
                   identity.recipient_target_key_version,
                   identity.recipient_target_algorithm,
                   identity.recipient_target_updated_at,
-                  identity.channel_metadata_json->>'sessionName' AS recipient_session_name
+                  identity.channel_metadata_json->>'sessionName' AS recipient_session_name,
+                  identity.channel_metadata_json->>'botScope' AS recipient_bot_scope
            FROM outbox_messages outbox
            JOIN messages message ON message.id = outbox.message_id
            JOIN channel_identities identity ON identity.id = outbox.recipient_identity_id
@@ -440,6 +443,7 @@ export function createPostgresOutboxRepository({ executor, pool, client } = {}) 
               keyVersion: row.recipient_target_key_version,
               algorithm: row.recipient_target_algorithm,
               updatedAt: timestamp(row.recipient_target_updated_at, "recipientTarget.updatedAt"),
+              ...(row.recipient_bot_scope ? { botScope: row.recipient_bot_scope } : {}),
               ...(typeof row.recipient_session_name === "string" && row.recipient_session_name.trim()
                 ? { sessionName: row.recipient_session_name.trim() }
                 : {}),
@@ -547,6 +551,24 @@ export function createPostgresOutboxRepository({ executor, pool, client } = {}) 
         const current = await selectCurrent(outboxId, queryExecutor);
         assertActiveLease(current, token, started);
         if (current.send_phase !== "claimed") throw repositoryConflict("Outbox submission can start only from the claimed phase.");
+        if (current.channel === "telegram") {
+          const eligibility = await queryExecutor.query(
+            `SELECT consent.status AS consent_status, consent.notice_version, consent.notice_outbox_id, consent.last_command_sequence,
+                    conversation.status AS conversation_status, message.sender_type, message.metadata_json
+              FROM telegram_customer_consents consent
+              JOIN conversations conversation ON conversation.channel_identity_id = consent.identity_id
+              JOIN messages message ON message.conversation_id = conversation.id AND message.id = $3
+              WHERE consent.identity_id = $1 AND conversation.id = $2
+              FOR UPDATE OF consent, conversation`, [current.recipient_identity_id, current.conversation_id, current.message_id],
+          );
+          const row = eligibility.rows[0];
+          const notice = row?.sender_type === "system" && row?.metadata_json?.control === "consent_notice";
+          const authorized = row?.conversation_status === "active" && row?.notice_version === TELEGRAM_CONSENT_NOTICE_VERSION
+            && (notice ? row.consent_status === "pending" && row.notice_outbox_id === current.id : row.consent_status === "granted" && row.metadata_json?.consentEpoch === String(row.last_command_sequence));
+          if (!authorized) throw repositoryConflict("Telegram customer delivery is not authorized.", {
+            details: { reason: "telegram_delivery_not_authorized" },
+          });
+        }
         const result = await queryExecutor.query(
           `UPDATE outbox_messages
            SET send_phase = 'submission_started', processing_started_at = $2, updated_at = $2
@@ -557,7 +579,7 @@ export function createPostgresOutboxRepository({ executor, pool, client } = {}) 
       });
     },
 
-    async completeOutboxAccepted(id, suppliedLeaseToken, externalMessageId, { acceptedAt = new Date() } = {}) {
+    async completeOutboxAccepted(id, suppliedLeaseToken, externalMessageId, { acceptedAt = new Date(), providerMessageSequence } = {}) {
       const outboxId = requiredUuid(id, "outbox id");
       const token = leaseToken(suppliedLeaseToken);
       const externalId = requiredString(externalMessageId, "externalMessageId", 512);
@@ -566,6 +588,11 @@ export function createPostgresOutboxRepository({ executor, pool, client } = {}) 
         const current = await selectCurrent(outboxId, queryExecutor);
         assertActiveLease(current, token, accepted);
         if (current.send_phase !== "submission_started") throw repositoryConflict("Provider acceptance requires the submission-started phase.");
+        if (current.channel === "telegram" && (!Number.isSafeInteger(providerMessageSequence) || providerMessageSequence < 1)) {
+          throw repositoryValidationError("Telegram acceptance requires an exact provider message sequence.");
+        }
+        if (current.channel !== "telegram" && providerMessageSequence !== undefined) throw repositoryValidationError("Provider sequence is not valid for this channel.");
+
         if (current.external_message_id !== null && current.external_message_id !== externalId) {
           throw repositoryConflict("The Outbox external message ID is immutable once recorded.");
         }
@@ -575,6 +602,7 @@ export function createPostgresOutboxRepository({ executor, pool, client } = {}) 
            SET status = 'sent',
                send_phase = 'provider_accepted',
                external_message_id = COALESCE(external_message_id, $2),
+               provider_message_sequence = $4,
                last_error = NULL,
                sent_at = COALESCE(sent_at, $3),
                lease_token = NULL,
@@ -583,7 +611,7 @@ export function createPostgresOutboxRepository({ executor, pool, client } = {}) 
                lease_expires_at = NULL,
                updated_at = $3
            WHERE id = $1 RETURNING ${COLUMNS}`,
-          [outboxId, externalId, accepted],
+          [outboxId, externalId, accepted, providerMessageSequence ?? null],
         );
         return outboxRowToDomain(result.rows[0]);
       });

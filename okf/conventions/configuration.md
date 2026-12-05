@@ -474,4 +474,4 @@ This is a **required** OKF update per [AGENTS.md](/AGENTS.md)'s decision table (
 
 ## BookAi customer Telegram transport
 
-Customer bot configuration is distinct from operator Telegram: TELEGRAM_CUSTOMER_BOT_ENABLED is false by default; the customer token and webhook secret are separate non-enumerable values. No ambient fetch transport is provided; synthetic fixtures must inject a mock explicitly. See [customer transport](../architecture/components/telegram-customer-transport.md).
+Customer bot configuration is distinct from operator Telegram: TELEGRAM_CUSTOMER_BOT_ENABLED is false by default; the customer token and webhook secret are separate non-enumerable values. No ambient fetch transport is provided; synthetic fixtures must inject a mock explicitly. Customer runtime requires NODE_ENV=test, explicit TEST_DATABASE_URL, verified generated schema via supplied pool and protected recipient key; production-like modes and simultaneous legacy WhatsApp are rejected. See [customer transport](../architecture/components/telegram-customer-transport.md).

@@ -57,6 +57,6 @@ describe("protected recipient targets", () => {
     });
     assert.equal(rotated.reveal({ channel: "whatsapp", identityId: IDENTITY_ID, ...envelope }), TARGET);
     assert.throws(() => normalizeRecipientTarget("whatsapp", "15551234567@g.us"), /invalid/);
-    assert.throws(() => normalizeRecipientTarget("telegram", TARGET), /unsupported/);
+    assert.throws(() => normalizeRecipientTarget("telegram", TARGET), /invalid/);
   });
 });

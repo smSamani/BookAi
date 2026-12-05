@@ -45,6 +45,7 @@ function verifySecret(request, expected) {
 export function createTelegramCustomerAdapter({ config = resolveTelegramCustomerConfig(), fetchImpl } = {}) {
   if (!config.enabled) return Object.freeze({
     enabled: false,
+    authenticate() { fail("telegram_disabled", "Telegram customer transport is disabled.", 503); },
     acceptWebhook() { fail("telegram_disabled", "Telegram customer transport is disabled.", 503); },
     async sendText() { fail("telegram_disabled", "Telegram customer transport is disabled.", 503); },
     close() {},
@@ -53,6 +54,7 @@ export function createTelegramCustomerAdapter({ config = resolveTelegramCustomer
     throw new TypeError("An explicitly configured customer bot and fetch transport are required.");
   }
   const client = new TelegramBotApiClient({ config, fetchImpl });
+  const botScope = stableId("tgbot", config.botId);
 
   function acceptWebhook({ payload, request } = {}) {
     verifySecret(request, config.webhookSecretToken);
@@ -77,10 +79,11 @@ export function createTelegramCustomerAdapter({ config = resolveTelegramCustomer
     const command = text.trim() === "/start" ? "start" : text.trim() === "/consent" ? "consent" : text.trim() === "/stop" ? "stop" : "text";
     // Bot + private chat + message ID scope avoids provider chat-local collisions.
     const result = {
-      ignored: false, eventId,
+      ignored: false, eventId, botScope,
       externalMessageId: stableId("tgmsg", config.botId, chatId, messageId),
       senderExternalId: stableId("tgcustomer", config.botId, userId),
       recipientTarget: chatId,
+      messageSequence: Number(messageId),
       occurredAt: new Date(message.date * 1000).toISOString(),
       command, text,
     };
@@ -99,8 +102,8 @@ export function createTelegramCustomerAdapter({ config = resolveTelegramCustomer
     if (!validText(text) || chatId === config.botId || BigInt(chatId) > BigInt(Number.MAX_SAFE_INTEGER)) fail("invalid_input", "Telegram message is invalid.", 422);
     try {
       const result = await client.sendMessage({ chatId, text });
-      if (result.chatId !== chatId || !/^[1-9][0-9]*$/u.test(result.messageId) || !result.accepted) fail("provider_invalid_response", "Telegram send result is invalid.", 502);
-      return Object.freeze({ provider: "telegram", externalMessageId: stableId("tgmsg", config.botId, chatId, result.messageId), accepted: true });
+      if (result.chatId !== chatId || !/^[1-9][0-9]*$/u.test(result.messageId) || !Number.isSafeInteger(Number(result.messageId)) || !result.accepted) fail("provider_invalid_response", "Telegram send result is invalid.", 502);
+      return Object.freeze({ provider: "telegram", externalMessageId: stableId("tgmsg", config.botId, chatId, result.messageId), providerMessageSequence: Number(result.messageId), accepted: true });
     } catch (error) {
       // Discard provider description, raw body, recipient and token. No send retry.
       const code = ["provider_timeout", "provider_unavailable", "provider_rate_limited", "provider_invalid_response", "provider_rejected", "unauthorized", "forbidden"].includes(error?.code)
@@ -109,5 +112,5 @@ export function createTelegramCustomerAdapter({ config = resolveTelegramCustomer
     }
   }
 
-  return Object.freeze({ enabled: true, acceptWebhook, sendText, close: () => client.close() });
+  return Object.freeze({ enabled: true, botScope, authenticate: (request) => verifySecret(request, config.webhookSecretToken), acceptWebhook, sendText, close: () => client.close() });
 }

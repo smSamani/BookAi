@@ -77,6 +77,12 @@ function normalizeIdentityContext(value) {
 }
 
 export function normalizeRecipientTarget(channel, value) {
+  if (channel === "telegram") {
+    if (typeof value !== "string" || !/^[1-9][0-9]{0,15}$/u.test(value) || BigInt(value) > BigInt(Number.MAX_SAFE_INTEGER)) {
+      throw protectionError("recipient_target_invalid", "The Telegram recipient target is invalid.");
+    }
+    return value;
+  }
   if (channel !== "whatsapp") throw protectionError("recipient_target_channel_invalid", "The recipient-target channel is unsupported.");
   if (typeof value !== "string") throw protectionError("recipient_target_invalid", "The WhatsApp recipient target is invalid.");
   const normalized = value.normalize("NFKC").trim();

@@ -112,3 +112,5 @@
 - [OpenAI Agents SDK routing foundation](components/openai-agents-sdk-router.md) — target primary orchestration with legacy workflow migration still pending.
 
 - [BookAi customer Telegram transport](components/telegram-customer-transport.md) — dedicated customer bot adapter; durable integration pending.
+
+- [Telegram customer inbox and consent](components/telegram-customer-inbox-consent.md) — PostgreSQL, separate HTTP route, mock delivery and consent epoch guards.

@@ -28,6 +28,9 @@ import {
   createWhatsAppIngressService,
 } from "./services/whatsappIngressService.js";
 import { createOutboxDispatcher } from "./services/outboxDispatcher.js";
+import { assertGeneratedTestSchema } from "./db/testSafety.js";
+import { createTelegramCustomerAdapter } from "./integrations/telegram/customerAdapter.js";
+import { createTelegramCustomerIngressService, createUnavailableTelegramCustomerIngressService } from "./services/telegramCustomerIngressService.js";
 import { createTelegramAdminAdapter } from "./integrations/telegram/adapter.js";
 import { createTelegramAdminService } from "./services/telegramAdminService.js";
 import { createTelegramAdminReplyService } from "./services/telegramAdminReplyService.js";
@@ -95,7 +98,7 @@ async function verifyPostgresReadiness(pool) {
   }
 }
 
-function createServiceBundle({ settings, persistence, staffAuth, serviceAuth, whatsappIngress, outboxDispatcher, escalationAnswerDelivery, escalationTimePolicy, escalationQueue, localRun, tracing, onlineMonitoring, costLatencyBudgets, telegramAdmin, telegramAdminReply, telegramEscalationNotification, conversationLanguage, conversationProcessing, turnAssembly, knowledge, mediaProcessing, mediaRuntime, mediaDeletion, mediaRetention, customerResponseOutbox, escalation, unknownAnswerEscalation, ticketDeduplication, escalationPendingFollowUp }) {
+function createServiceBundle({ settings, persistence, staffAuth, serviceAuth, whatsappIngress, telegramCustomerIngress = createUnavailableTelegramCustomerIngressService(), outboxDispatcher, escalationAnswerDelivery, escalationTimePolicy, escalationQueue, localRun, tracing, onlineMonitoring, costLatencyBudgets, telegramAdmin, telegramAdminReply, telegramEscalationNotification, conversationLanguage, conversationProcessing, turnAssembly, knowledge, mediaProcessing, mediaRuntime, mediaDeletion, mediaRetention, customerResponseOutbox, escalation, unknownAnswerEscalation, ticketDeduplication, escalationPendingFollowUp }) {
   const catalog = createCatalogService({ settings });
   const estimate = createEstimateService({ settings });
   const repairIssues = createRepairIssueService({ settings });
@@ -114,6 +117,7 @@ function createServiceBundle({ settings, persistence, staffAuth, serviceAuth, wh
     staffAuth,
     serviceAuth,
     whatsappIngress,
+    telegramCustomerIngress,
     outboxDispatcher,
     escalationAnswerDelivery,
     escalationTimePolicy,
@@ -311,8 +315,23 @@ export function createJsonRuntime({ env = process.env, config = resolveRuntimeCo
   });
 }
 
-export async function createRuntime({ env = process.env, driver, pool: suppliedPool, ownPool = !suppliedPool } = {}) {
+export async function createRuntime({ env = process.env, driver, pool: suppliedPool, ownPool = !suppliedPool, telegramCustomerFetch, telegramAdminFetch } = {}) {
   const config = resolveRuntimeConfig({ env, driver });
+  if (config.telegramCustomer.enabled) {
+    if (config.telegram.enabled && typeof telegramAdminFetch !== "function") {
+      throw new RuntimeReadinessError("Operator Telegram requires a separate injected fixture fetch in customer fixture mode.");
+    }
+    if (typeof telegramCustomerFetch !== "function" || !suppliedPool) {
+      throw new RuntimeReadinessError("Telegram customer transport requires an explicitly injected fixture fetch and isolated test pool.");
+    }
+    try {
+      const check = await suppliedPool.query("SELECT current_database() AS database, current_schema() AS schema");
+      if (check.rows[0]?.database !== config.databaseConfig.databaseName) throw new Error("Test database mismatch");
+      assertGeneratedTestSchema(check.rows[0].schema);
+    } catch {
+      throw new RuntimeReadinessError("Telegram customer transport requires a verified isolated test schema.");
+    }
+  }
   const queueRuntime = createQueueRuntime({ config: config.queue });
   if (config.driver === "json") {
     const runtime = createJsonRuntime({ config, env, queueRuntime });
@@ -332,6 +351,7 @@ export async function createRuntime({ env = process.env, driver, pool: suppliedP
     applicationName: "ifixnow-db-runtime",
   });
   let whatsappAdapter;
+  let telegramCustomerAdapter;
   let outboxDispatcher;
   let telegramAdmin;
   let telegramAdminReply;
@@ -391,7 +411,8 @@ export async function createRuntime({ env = process.env, driver, pool: suppliedP
     const persistence = createRuntimePersistence({ driver: "postgres", repositories, pool });
     const checkReadiness = () => verifyPostgresReadiness(pool);
     whatsappAdapter = createWhatsAppAdapter({ env, config: config.whatsapp.adapter });
-    const telegramAdapter = createTelegramAdminAdapter({ env, config: config.telegram });
+    telegramCustomerAdapter = createTelegramCustomerAdapter({ config: config.telegramCustomer, fetchImpl: telegramCustomerFetch });
+    const telegramAdapter = createTelegramAdminAdapter({ env, config: config.telegram, fetchImpl: telegramAdminFetch });
     telegramAdminReply = createTelegramAdminReplyService({
       config: config.telegram,
       adapter: telegramAdapter,
@@ -488,7 +509,7 @@ export async function createRuntime({ env = process.env, driver, pool: suppliedP
       mediaDeletion = Object.freeze({ enabled: false });
       mediaRetention = Object.freeze({ enabled: false });
     }
-    const recipientTargetProtector = config.outboxDispatcher.enabled || config.whatsapp.webhook.enabled
+    const recipientTargetProtector = config.outboxDispatcher.enabled || config.whatsapp.webhook.enabled || config.telegramCustomer.enabled
       ? createRecipientTargetProtector({ key: config.recipientTarget.key, keyVersion: config.recipientTarget.keyVersion })
       : undefined;
     const whatsappIngress = createWhatsAppIngressService({
@@ -500,18 +521,26 @@ export async function createRuntime({ env = process.env, driver, pool: suppliedP
       turnAssembly,
       mediaProcessing: { service: mediaProcessing, runtime: mediaRuntime },
     });
+    const telegramCustomerIngress = config.telegramCustomer.enabled
+      ? createTelegramCustomerIngressService({ pool, adapter: telegramCustomerAdapter, recipientTargetProtector, conversationProcessing, turnAssembly })
+      : createUnavailableTelegramCustomerIngressService();
     outboxDispatcher = createOutboxDispatcher({
       config: config.outboxDispatcher,
       repositories,
       queueRuntime,
       adapter: whatsappAdapter,
+      telegramCustomerAdapter,
       recipientTargetProtector,
       onDeliveryOutcome: (event) => {
         try {
           const outcome = typeof event?.outcome === "string" ? event.outcome.toLowerCase().replace(/[^a-z0-9_.-]/g, "_").slice(0, 32) : "unknown";
-          onlineMonitoring.recordCounter("channel.whatsapp.outbound_messages", 1, { labels: { outcome }, source: "outbox_outcome" });
-          if (typeof event?.latencyMs === "number") onlineMonitoring.observeDuration("channel.whatsapp.latency_ms", event.latencyMs, { source: "outbox_outcome" });
-          if (outcome === "dead_letter") onlineMonitoring.recordCounter("channel.whatsapp.dead_letter_count", 1, { source: "outbox_outcome" });
+          if (event?.channel === "telegram") {
+            if (typeof event?.latencyMs === "number") onlineMonitoring.observeDuration("outbox.delivery_latency_ms", event.latencyMs, { source: "outbox_outcome" });
+          } else {
+            onlineMonitoring.recordCounter("channel.whatsapp.outbound_messages", 1, { labels: { outcome }, source: "outbox_outcome" });
+            if (typeof event?.latencyMs === "number") onlineMonitoring.observeDuration("channel.whatsapp.latency_ms", event.latencyMs, { source: "outbox_outcome" });
+            if (outcome === "dead_letter") onlineMonitoring.recordCounter("channel.whatsapp.dead_letter_count", 1, { source: "outbox_outcome" });
+          }
         } catch {
           // Monitoring must never delay or suppress the authoritative delivery outcome.
         }
@@ -524,7 +553,7 @@ export async function createRuntime({ env = process.env, driver, pool: suppliedP
     await conversationProcessing.start();
     await turnAssembly.start();
     await mediaRuntime.start();
-    const services = createServiceBundle({ settings, persistence, staffAuth, serviceAuth, whatsappIngress, outboxDispatcher, escalationAnswerDelivery, escalationTimePolicy, escalationQueue, localRun, tracing, onlineMonitoring, costLatencyBudgets, telegramAdmin, telegramAdminReply, telegramEscalationNotification, conversationLanguage, conversationProcessing, turnAssembly, knowledge, mediaProcessing, mediaRuntime, mediaDeletion, mediaRetention, customerResponseOutbox, escalation, unknownAnswerEscalation, ticketDeduplication, escalationPendingFollowUp });
+    const services = createServiceBundle({ settings, persistence, staffAuth, serviceAuth, whatsappIngress, telegramCustomerIngress, outboxDispatcher, escalationAnswerDelivery, escalationTimePolicy, escalationQueue, localRun, tracing, onlineMonitoring, costLatencyBudgets, telegramAdmin, telegramAdminReply, telegramEscalationNotification, conversationLanguage, conversationProcessing, turnAssembly, knowledge, mediaProcessing, mediaRuntime, mediaDeletion, mediaRetention, customerResponseOutbox, escalation, unknownAnswerEscalation, ticketDeduplication, escalationPendingFollowUp });
     return Object.freeze({
       config,
       driver: "postgres",
@@ -565,6 +594,7 @@ export async function createRuntime({ env = process.env, driver, pool: suppliedP
         try { await telegramAdmin.close(); } catch (error) { failure ||= error; }
         try { await queueRuntime.close(); } catch (error) { failure ||= error; }
         try { whatsappAdapter?.close(); } catch (error) { failure ||= error; }
+        try { telegramCustomerAdapter?.close(); } catch (error) { failure ||= error; }
         if (ownPool) {
           try { await pool.end(); } catch (error) { failure ||= error; }
         }
@@ -584,6 +614,7 @@ export async function createRuntime({ env = process.env, driver, pool: suppliedP
     try { await telegramEscalationNotificationWorker?.close(); } catch { /* best-effort cleanup */ }
     try { await telegramAdmin?.close(); } catch { /* best-effort cleanup */ }
     try { whatsappAdapter?.close(); } catch { /* best-effort cleanup */ }
+    try { telegramCustomerAdapter?.close(); } catch { /* best-effort cleanup */ }
     await queueRuntime.close().catch(() => undefined);
     if (ownPool) await pool.end().catch(() => undefined);
     if (error instanceof RuntimeReadinessError) throw error;

@@ -50,6 +50,7 @@ export function resolveOutboxDispatcherConfig({
   driver = "postgres",
   queue,
   whatsappAdapter,
+  telegramCustomer,
 } = {}) {
   const enabled = parseBoolean(env.OUTBOX_DISPATCHER_ENABLED, "OUTBOX_DISPATCHER_ENABLED", false);
   const base = {
@@ -79,13 +80,13 @@ export function resolveOutboxDispatcherConfig({
       code: "outbox_dispatcher_queue_required",
     });
   }
-  if (!whatsappAdapter?.enabled) {
-    throw new OutboxDispatcherConfigurationError("The Outbox dispatcher requires an enabled WhatsApp Adapter.", {
+  if (!whatsappAdapter?.enabled && !telegramCustomer?.enabled) {
+    throw new OutboxDispatcherConfigurationError("The Outbox dispatcher requires an enabled customer Adapter.", {
       code: "outbox_dispatcher_adapter_required",
     });
   }
-  if (base.leaseDurationMs <= Number(whatsappAdapter.requestTimeoutMs || 0)) {
-    throw new OutboxDispatcherConfigurationError("OUTBOX_LEASE_DURATION_MS must exceed WAHA_REQUEST_TIMEOUT_MS.", {
+  if (base.leaseDurationMs <= Math.max(Number(whatsappAdapter?.requestTimeoutMs || 0), Number(telegramCustomer?.requestTimeoutMs || 0))) {
+    throw new OutboxDispatcherConfigurationError("OUTBOX_LEASE_DURATION_MS must exceed the enabled customer transport timeout.", {
       code: "outbox_dispatcher_lease_too_short",
     });
   }

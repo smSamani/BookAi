@@ -116,6 +116,7 @@ export function outboxRowToDomain(row, { includeLeaseToken = false } = {}) {
     processingStartedAt: row.processing_started_at ? timestamp(row.processing_started_at, "outbox.processing_started_at") : null,
     availableAt: timestamp(row.available_at, "outbox.available_at"),
     externalMessageId: nullable(row.external_message_id),
+    ...(row.provider_message_sequence != null ? { providerMessageSequence: Number(row.provider_message_sequence) } : {}),
     lastError: nullable(row.last_error),
     createdAt: timestamp(row.created_at, "outbox.created_at"),
     updatedAt: timestamp(row.updated_at, "outbox.updated_at"),

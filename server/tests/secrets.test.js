@@ -66,6 +66,7 @@ test("settings accept safe references but never return or persist provider value
   setAdminSettingsPathForTests(settingsPath);
   try {
     const initial = publicAdminSettings({ env, secrets });
+    await assert.rejects(readFile(settingsPath, "utf8"), { code: "ENOENT" });
     adminSettingsResponseSchema.parse(initial);
     assert.equal(initial.ai.geminiKeyConfigured, true);
     assert.equal(initial.ai.geminiSecretReference, "GEMINI_API_KEY");

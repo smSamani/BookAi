@@ -112,7 +112,8 @@ function isSensitivePath(path = "") {
     || path.startsWith("/api/technician/")
     || path.startsWith("/api/internal/agent-tools/")
     || path === "/api/integrations/whatsapp/waha/webhook"
-    || path === "/api/integrations/telegram/admin/webhook";
+    || path === "/api/integrations/telegram/admin/webhook"
+    || path === "/api/integrations/telegram/customer/webhook";
 }
 
 function securityHeaders(res, statusCode) {
@@ -601,6 +602,16 @@ async function route(req, res, runtime) {
       request: req,
       requestId: res.requestId,
     });
+    return sendJson(res, result.statusCode, result.body);
+  }
+
+  if (path === "/api/integrations/telegram/customer/webhook") {
+    const contentType = headerValue(req, "content-type").trim().toLowerCase();
+    if (!/^application\/json(?:\s*;|$)/.test(contentType)) {
+      throw new HttpSecurityRequestError("unsupported_media_type", "The Telegram customer webhook requires application/json.", { status: 415, category: "validation" });
+    }
+    const rawBody = await readRawBody(req);
+    const result = await runtime.services.telegramCustomerIngress.handle({ rawBody, request: req });
     return sendJson(res, result.statusCode, result.body);
   }
 
@@ -1403,6 +1414,7 @@ function isHealthPath(path) {
 
 function bodyLimitForPath(path, config, runtime) {
   if (path === "/api/integrations/whatsapp/waha/webhook") return config.requestBodyLimits.whatsappWebhook;
+  if (path === "/api/integrations/telegram/customer/webhook") return runtime?.config?.telegramCustomer?.webhookBodyLimitBytes || 256 * 1024;
   if (path === "/api/integrations/telegram/admin/webhook") return runtime?.config?.telegram?.webhookBodyLimitBytes || config.requestBodyLimits.general;
   if (path === "/api/staff/auth/login") return config.requestBodyLimits.login;
   if (path === "/api/bookings") return config.requestBodyLimits.booking;
@@ -1420,7 +1432,7 @@ function bodyLimitForPath(path, config, runtime) {
 function allowedMethodsForPath(path) {
   if (isHealthPath(path)) return ["GET"];
   if (path === "/api/integrations/whatsapp/waha/webhook") return ["POST"];
-  if (path === "/api/integrations/telegram/admin/webhook") return ["POST"];
+  if (path === "/api/integrations/telegram/admin/webhook" || path === "/api/integrations/telegram/customer/webhook") return ["POST"];
   if (path === "/api/devices" || path.startsWith("/api/devices/") || path === "/api/repair-issues") return ["GET"];
   if (path === "/api/estimates" || path === "/api/service-areas/validate" || path === "/api/voice/summarize" || path === "/api/bookings") {
     return ["POST"];
@@ -1698,6 +1710,8 @@ export function createServer({ runtime = createJsonRuntime(), rateLimiter, clock
       if (category && !isHealthPath(res.requestPath) && !consumeRateLimit(req, res, category)) return;
       if (req.method === "POST" && res.requestPath === "/api/integrations/telegram/admin/webhook"
         && !consumeRateLimit(req, res, "telegramWebhook", [], runtime.config?.telegram?.webhookRateLimit)) return;
+      if (req.method === "POST" && res.requestPath === "/api/integrations/telegram/customer/webhook"
+        && !consumeRateLimit(req, res, "telegramCustomerWebhook", [], runtime.config?.telegramCustomer?.webhookRateLimit)) return;
       await route(req, res, runtime);
     };
     handle().catch((error) => routeErrorResponse(res, error));

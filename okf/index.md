@@ -17,6 +17,8 @@ The imported plans and technical contracts preserve historical identifiers. For 
 
 ## Knowledge areas
 
+- [architecture/components/telegram-customer-inbox-consent.md](architecture/components/telegram-customer-inbox-consent.md) — durable consent, inbox, fixture webhook and authorized mock Outbox.
+
 - [architecture/components/telegram-customer-transport.md](architecture/components/telegram-customer-transport.md) — dedicated authenticated customer Bot API adapter foundation.
 
 - [architecture/components/openai-agents-sdk-router.md](architecture/components/openai-agents-sdk-router.md) — BookAi official Agents SDK migration foundation and trusted eligibility gate.

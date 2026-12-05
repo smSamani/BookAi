@@ -6,8 +6,8 @@ resource: ../../server/tests/
 tags: [workflow, testing]
 status: stable
 generated:
-  by: openai-codex/gpt-5
-  at: 2026-08-12T10:37:25Z
+  by: openai/gpt-6.2
+  at: 2026-12-05T09:35:00Z
 sources:
   - id: api-test
     resource: ../../server/tests/api.test.js
@@ -1227,3 +1227,5 @@ Follow the existing pattern in `api.test.js`: use `describe`/`it` from `node:tes
 over `fetch`, and assert on the JSON response. Add a case here whenever you add or change a backend
 endpoint (see [interfaces/apis/rest-api.md](../interfaces/apis/rest-api.md)'s "Adding or changing an
 endpoint" checklist).
+
+BookAi clean-checkout CI regression: a read-only JSON settings access formerly created admin-settings.json during a parallel PostgreSQL storage-isolation check. Default reads are now side-effect free; an isolated test asserts absent file remains absent until an actual update. Clean-checkout full suite passes with disposable PostgreSQL/Redis. See [PROJECT_PROGRESS.md](../../PROJECT_PROGRESS.md).

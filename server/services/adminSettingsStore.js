@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
@@ -41,11 +41,6 @@ const DEFAULT_SETTINGS = {
     devicePricing: [],
   },
 };
-
-function ensureSettings() {
-  mkdirSync(dirname(settingsPath), { recursive: true });
-  if (!existsSync(settingsPath)) writeFileSync(settingsPath, `${JSON.stringify(DEFAULT_SETTINGS, null, 2)}\n`, "utf8");
-}
 
 function withIstanbulServiceAreas(areas = []) {
   const byCode = new Map(areas.map((area) => [area.provinceCode, area]));
@@ -134,7 +129,7 @@ function legacyProviderSecretState(rawAi = {}) {
 }
 
 function readSettingsSnapshot({ env = process.env } = {}) {
-  ensureSettings();
+  // Reading default settings must be side-effect free, including on a fresh checkout.
   try {
     const raw = JSON.parse(readFileSync(settingsPath, "utf8"));
     return {
@@ -164,7 +159,7 @@ export function writeAdminSettings(next, { env = process.env } = {}) {
     if (error?.code === "repository_validation_error") throw error;
   }
   const merged = mergeSettings(next, env);
-  ensureSettings();
+  mkdirSync(dirname(settingsPath), { recursive: true });
   writeFileSync(settingsPath, `${JSON.stringify(merged, null, 2)}\n`, "utf8");
   return merged;
 }
