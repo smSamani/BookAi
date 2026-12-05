@@ -19,6 +19,8 @@ import {
 } from "./config/runtime.js";
 import { createRuntimeSettings } from "./services/runtimeSettings.js";
 import { createPostgresStaffAuthService, createUnavailableStaffAuthService } from "./security/staffAuth.js";
+import { createBookAiFixtureWorker } from "./workers/bookAiFixtureWorker.js";
+import { createBookAiTurnProcessor } from "./services/bookAiTurnProcessor.js";
 import { createPostgresTelegramConsentRepository } from "./repositories/postgres/postgresTelegramConsentRepository.js";
 import { createPostgresServiceAuthService, createUnavailableServiceAuthService } from "./security/serviceAuth.js";
 import { createQueueRuntime } from "./queues/runtime.js";
@@ -377,6 +379,9 @@ export async function createRuntime({ env = process.env, driver, pool: suppliedP
   let tracing;
   let onlineMonitoring;
   let costLatencyBudgets;
+  let bookAiFixtureWorker;
+  let runtimeClosed = false;
+  let runtimeClosePromise;
   try {
     await queueRuntime.start();
     onlineMonitoring = createOnlineMonitoringService({ config: config.onlineMonitoring });
@@ -571,6 +576,21 @@ export async function createRuntime({ env = process.env, driver, pool: suppliedP
       persistence,
       services,
       checkReadiness,
+      // Explicit programmatic fixture opt-in, never environment-only or an HTTP control.
+      async startBookAiFixture({model,gateway,knowledgeGateway,approvedGuidanceResolver,intervalMs,batchSize}={}) {
+        if(runtimeClosed) throw new RuntimeReadinessError("Runtime is closed.");
+        if(!config.telegramCustomer.enabled || !config.turnAssembly.enabled || !config.outboxDispatcher.enabled) {
+          throw new RuntimeReadinessError("BookAi fixture requires isolated customer Telegram, turn assembly and Outbox configuration.");
+        }
+        if(bookAiFixtureWorker) throw new RuntimeReadinessError("BookAi fixture worker already started.");
+        const processor=createBookAiTurnProcessor({pool,repositories,model,gateway,knowledgeGateway,approvedGuidanceResolver,
+          customerResponseOutbox,conversationLanguage,ticketDeduplication,escalation});
+        bookAiFixtureWorker=createBookAiFixtureWorker({processor,intervalMs,batchSize});
+        bookAiFixtureWorker.start();
+      },
+      bookAiFixtureHealth() {
+        return bookAiFixtureWorker?.health() || {status:"stopped",running:false,scans:0,totals:{}};
+      },
       health: createHealth({
         config,
         driver: "postgres",
@@ -587,26 +607,32 @@ export async function createRuntime({ env = process.env, driver, pool: suppliedP
         turnAssembly,
         mediaRuntime,
       }),
-      async close() {
-        let failure;
-        try { await mediaRuntime.close(); } catch (error) { failure = error; }
-        try { await conversationProcessing.close(); } catch (error) { failure = error; }
-        try { await turnAssembly.close(); } catch (error) { failure ||= error; }
-        try { await outboxDispatcher.close(); } catch (error) { failure = error; }
-        try { await escalationTimePolicy?.close(); } catch (error) { failure ||= error; }
-        try { await escalationAnswerDelivery?.close(); } catch (error) { failure ||= error; }
-        try { await tracing?.close(); } catch (error) { failure ||= error; }
-        try { await costLatencyBudgets?.close(); } catch (error) { failure ||= error; }
-        try { await onlineMonitoring?.close(); } catch (error) { failure ||= error; }
-        try { await telegramEscalationNotificationWorker?.close(); } catch (error) { failure ||= error; }
-        try { await telegramAdmin.close(); } catch (error) { failure ||= error; }
-        try { await queueRuntime.close(); } catch (error) { failure ||= error; }
-        try { whatsappAdapter?.close(); } catch (error) { failure ||= error; }
-        try { telegramCustomerAdapter?.close(); } catch (error) { failure ||= error; }
-        if (ownPool) {
-          try { await pool.end(); } catch (error) { failure ||= error; }
-        }
-        if (failure) throw failure;
+      close() {
+        if(runtimeClosePromise) return runtimeClosePromise;
+        runtimeClosed = true;
+        runtimeClosePromise = (async () => {
+          let failure;
+          try { await bookAiFixtureWorker?.close(); } catch (error) { failure = error; }
+          try { await mediaRuntime.close(); } catch (error) { failure ||= error; }
+          try { await conversationProcessing.close(); } catch (error) { failure ||= error; }
+          try { await turnAssembly.close(); } catch (error) { failure ||= error; }
+          try { await outboxDispatcher.close(); } catch (error) { failure ||= error; }
+          try { await escalationTimePolicy?.close(); } catch (error) { failure ||= error; }
+          try { await escalationAnswerDelivery?.close(); } catch (error) { failure ||= error; }
+          try { await tracing?.close(); } catch (error) { failure ||= error; }
+          try { await costLatencyBudgets?.close(); } catch (error) { failure ||= error; }
+          try { await onlineMonitoring?.close(); } catch (error) { failure ||= error; }
+          try { await telegramEscalationNotificationWorker?.close(); } catch (error) { failure ||= error; }
+          try { await telegramAdmin.close(); } catch (error) { failure ||= error; }
+          try { await queueRuntime.close(); } catch (error) { failure ||= error; }
+          try { whatsappAdapter?.close(); } catch (error) { failure ||= error; }
+          try { telegramCustomerAdapter?.close(); } catch (error) { failure ||= error; }
+          if (ownPool) {
+            try { await pool.end(); } catch (error) { failure ||= error; }
+          }
+          if (failure) throw failure;
+        })();
+        return runtimeClosePromise;
       },
     });
   } catch (error) {

@@ -45,20 +45,29 @@ const resultSchema = z.discriminatedUnion("type", [
     })),
   z.strictObject({type:z.literal("no_response")}),
 ]);
-function isWorkflowFollowUp(type,state,turn) {
-  if(type==="booking"){
-    const input=extractBookingInput(projectBookingTurn(turn));
-    return Boolean(input.explicitConfirmation||input.cancelled||input.correction||input.deviceQuery||input.serviceMode||input.serviceModeAmbiguous||
-      input.postcode||input.email||input.phone||input.name||input.requestedDate||input.requestedWindow||
-      selectDeviceFromText(input.authoredText,state.device.candidateDevices).length||
-      selectIssuesFromText(input.authoredText,state.issues.availableIssues).length);
+function isWorkflowFollowUp(type, state, turn) {
+  if (type === "booking") {
+    const input = extractBookingInput(projectBookingTurn(turn));
+    if (input.cancelled || input.correction) return true;
+    if (input.explicitConfirmation) return Boolean(state.review && ["awaiting_confirmation", "failed"].includes(state.status));
+    // Continuation is field-aware; unrelated questions do not inherit the draft.
+    const matches = {
+      ASK_DEVICE: () => Boolean(input.deviceQuery),
+      ASK_DEVICE_DISAMBIGUATION: () => selectDeviceFromText(input.authoredText, state.device.candidateDevices).length === 1,
+      ASK_ISSUE: () => selectIssuesFromText(input.authoredText, state.issues.availableIssues).length > 0,
+      ASK_SERVICE_MODE: () => Boolean(input.serviceMode || input.serviceModeAmbiguous),
+      ASK_POSTCODE: () => Boolean(input.postcode),
+      ASK_CUSTOMER_NAME: () => Boolean(input.name),
+      ASK_PHONE: () => Boolean(input.phone),
+    };
+    return matches[state.nextAction]?.() === true;
   }
-  if(type==="status"){
-    const input=extractStatusInput(turn);
-    return Boolean(input.reference||input.correction||input.retryRequested||input.cancelled);
+  if (type === "status") {
+    const input = extractStatusInput(turn);
+    return Boolean(input.reference || input.correction || input.retryRequested || input.cancelled);
   }
-  const input=extractRepairGuidanceInput(turn);
-  return Boolean(input.deviceCategory||input.issueScope||input.safetyCorrection||input.cancelled||input.correction);
+  const input = extractRepairGuidanceInput(turn);
+  return Boolean(input.deviceCategory || input.issueScope || input.safetyCorrection || input.cancelled || input.correction);
 }
 const HARD_POLICY = new Set(["SECURITY_BOUNDARY", "PROMPT_INJECTION", "CONTENT_UNUSABLE", "EMPTY_INPUT", "MALFORMED_INPUT"]);
 
@@ -211,8 +220,10 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
         const routing = await router.route({ normalizedTurn: turn });
         if (routing.route === "blocked") { await finish(lock, turnId, "failed", "consent_scope_blocked"); return { outcome: "blocked" }; }
         let type = routing.route;
-        // Continue an explicit temporary status lookup before the preserved booking draft.
-        if (type === "unknown" && !routing.classification.reasonCodes.some(code => HARD_POLICY.has(code))) {
+        // Explicit rule-based intent switches and a human-help route win. Otherwise
+        // deterministic expected fields/confirmation take priority over model routing.
+        if (routing.classification.source !== "rule" && type !== "human_help" &&
+          !routing.classification.reasonCodes.some(code => HARD_POLICY.has(code))) {
           for (const candidate of Object.keys(states)) {
             if (states[candidate] && !terminal[candidate].has(states[candidate].status) && isWorkflowFollowUp(candidate,states[candidate],turn)) { type = candidate; break; }
           }

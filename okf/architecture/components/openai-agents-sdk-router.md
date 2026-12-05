@@ -24,6 +24,12 @@ sources:
   - id: durable-fixture
     resource: ../../../server/services/bookAiTurnProcessor.js
     title: Persisted fixture consumer
+  - id: fixture-worker
+    resource: ../../../server/workers/bookAiFixtureWorker.js
+    title: Non-overlapping fixture consumer lifecycle
+  - id: runtime-scenario
+    resource: ../../../server/tests/bookai-fixture-runtime.test.js
+    title: Real local HTTP, Redis and PostgreSQL fixture restart
   - id: workflow-migration
     resource: ../../../server/db/migrations/0026_bookai_agent_workflow_state.sql
     title: Scoped workflow and per-turn checkpoints
@@ -49,4 +55,4 @@ The fixture-only `server/services/bookAiTurnProcessor.js` consumes finalized cus
 
 Every member of a turn must belong to the current Telegram consent grant and active conversation. Booking creation requires the existing deterministic confirmation plus the exact reviewed workflow version accepted by the mock provider, with all confirmation membership sequences later than the accepted review. Consent and conversation row locks serialize booking and ticket submission against changes; a submission already accepted cannot be undone by a later withdrawal. A persisted route and language policy cannot be reclassified after failure. The state and exact directive checkpoint are committed atomically; a submitted response is recognized from the exact completed response run and matching canonical Outbox. An unsent escalation checkpoint alone may refresh to the current operator ticket version; already submitted messages are never replaced. Stable Core idempotency permits retry when Core accepted booking but the checkpoint failed. Operator dispatch checks source eligibility before loading text and immediately before mock provider submission. Human and unsupported guidance escalation use durable tickets while the guidance safety response stays intact.
 
-The real isolated PostgreSQL and local authenticated Core API fixture scenario covers normal and premature confirmation, crash before/after Outbox and after Core acceptance, changing model decisions during retries, synthetic guidance and human escalation, and pause. No ambient model, provider, credentials, production scheduler or deployment. Currently the fixture processor is constructed explicitly and scanned by the scenario; automatic lifecycle integration, permanent failed-turn recovery, production enrollment and the full AI Operations interface remain open.
+The real isolated PostgreSQL and local authenticated Core API fixture scenario covers normal and premature confirmation, crash before/after Outbox and after Core acceptance, changing model decisions during retries, synthetic guidance and human escalation, and pause. No ambient model, provider, credentials, production scheduler or deployment. The fixture runtime starts the consumer explicitly via programmatic `startBookAiFixture` only with isolated customer Telegram, enabled turn assembly and Outbox configuration. A non-overlapping bounded scan uses PostgreSQL as the durable work source, independent of wake loss. Runtime shutdown drains the in-flight scan before its dependencies close; concurrent shutdown calls share the same promise. The full test uses real Redis, generated PostgreSQL schema, local HTTP, mocked Telegram/SDK, and restarts the runtime with the same persisted workflow. Health exposes only bounded counts, not prompts or provider errors. No environment-only activation. Permanent failed-turn recovery, production enrollment, reconciliation with legacy draft lifecycle and the full AI Operations interface remain open.

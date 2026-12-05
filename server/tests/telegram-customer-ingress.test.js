@@ -219,6 +219,7 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
       assert.equal(step.run.directive,"SHOW_BOOKING_REVIEW");
       const count=async()=>Number((await database.pool.query("SELECT count(*) FROM bookings")).rows[0].count);
       assert.equal(await count(),0);
+      modelIntent="status"; // A model misclassification cannot divert a trusted explicit confirmation.
       const early=await bookingTurn("CONFIRM");
       assert.equal(early.run.directive,"SAFE_FAILURE");
       assert.equal(await count(),0);
