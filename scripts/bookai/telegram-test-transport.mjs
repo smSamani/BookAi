@@ -24,6 +24,15 @@ export async function readTestBotToken(path) {
   } finally { await fd.close(); }
 }
 
+export async function assertDurableIngressAccepted(response) {
+  // An exact duplicate can follow a committed ingress whose HTTP response
+  // was interrupted. Do not stall the poll offset on that durable result.
+  if (response.status !== 202 && response.status !== 200) throw new Error("Test ingress not accepted.");
+  const body = await response.json();
+  if (!object(body) || body.accepted !== true ||
+      (response.status === 200 ? body.duplicate !== true : body.duplicate !== undefined)) throw new Error("Test ingress not accepted.");
+}
+
 export function createTelegramTestTransport({ token, fetchImpl = globalThis.fetch, now = Date.now, pairingCode = randomBytes(16).toString("hex") } = {}) {
   const match = typeof token === "string" && TOKEN.exec(token);
   if (!match || !positive(Number(match[1])) || !/^[a-f0-9]{32}$/u.test(pairingCode)) throw new Error("Invalid test transport configuration.");

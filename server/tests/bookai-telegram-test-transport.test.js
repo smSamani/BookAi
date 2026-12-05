@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createTelegramTestTransport } from "../../scripts/bookai/telegram-test-transport.mjs";
+import { assertDurableIngressAccepted, createTelegramTestTransport } from "../../scripts/bookai/telegram-test-transport.mjs";
 
 const token="100001:"+"x".repeat(35);
 const pairingCode="a".repeat(32);
@@ -93,4 +93,19 @@ test("shutdown aborts an in-flight paired send without another attempt",async()=
   await rejection;
   assert.equal(sendSignal.aborted,true);
   assert.equal(sendCalls,1);
+});
+
+test("committed duplicate ingress response advances the poll offset; other responses fail closed",async()=>{
+  const paired=update(1,500,"/start "+pairingCode);
+  const {transport,calls}=fixture({batches:[[paired],[paired],[update(2,500,"/consent")]]});
+  const response=(status,body)=>new Response(JSON.stringify(body),{status});
+  await transport.verify();
+  await assert.rejects(transport.pollOnce(async()=>{throw new Error("Synthetic interrupted response");}));
+  await transport.pollOnce(async()=>assertDurableIngressAccepted(response(200,{accepted:true,duplicate:true})));
+  await transport.pollOnce(async()=>assertDurableIngressAccepted(response(202,{accepted:true})));
+  assert.equal(calls.filter(c=>c.method==="getUpdates")[2].body.offset,2);
+  for(const [status,body] of [[200,{accepted:true}],[200,{duplicate:true}],[202,{accepted:false}],[422,{accepted:true}]]){
+    await assert.rejects(assertDurableIngressAccepted(response(status,body)));
+  }
+  transport.close();
 });

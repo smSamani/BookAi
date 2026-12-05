@@ -10,7 +10,7 @@ import { createRuntime } from "../../server/createRuntime.js";
 import { createServer } from "../../server/app.js";
 import { createAgentToolGateway } from "../../agent/src/tools/gateway.js";
 import { resolveToolGatewayConfig } from "../../agent/src/tools/config.js";
-import { createTelegramTestTransport, readTestBotToken } from "./telegram-test-transport.mjs";
+import { assertDurableIngressAccepted, createTelegramTestTransport, readTestBotToken } from "./telegram-test-transport.mjs";
 
 function localUrl(value, protocols) {
   try {
@@ -154,7 +154,7 @@ try {
           const result=await fetch(baseUrl+"/api/integrations/telegram/customer/webhook",{method:"POST",
             headers:{"content-type":"application/json","x-telegram-bot-api-secret-token":secret},body:JSON.stringify(update),
             signal:AbortSignal.timeout(20_000)});
-          if(result.status!==202)throw new Error("Test ingress not accepted.");
+          await assertDurableIngressAccepted(result);
         });
         if(!pairedLogged&&transport.paired()){pairedLogged=true;console.log("One private test chat paired; other chats ignored.");}
       }catch{
