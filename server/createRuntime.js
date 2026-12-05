@@ -19,6 +19,7 @@ import {
 } from "./config/runtime.js";
 import { createRuntimeSettings } from "./services/runtimeSettings.js";
 import { createPostgresStaffAuthService, createUnavailableStaffAuthService } from "./security/staffAuth.js";
+import { createAiOperationsService } from "./services/aiOperationsService.js";
 import { createBookAiFixtureWorker } from "./workers/bookAiFixtureWorker.js";
 import { createBookAiTurnProcessor } from "./services/bookAiTurnProcessor.js";
 import { createPostgresTelegramConsentRepository } from "./repositories/postgres/postgresTelegramConsentRepository.js";
@@ -101,7 +102,7 @@ async function verifyPostgresReadiness(pool) {
   }
 }
 
-function createServiceBundle({ settings, persistence, staffAuth, serviceAuth, whatsappIngress, telegramCustomerIngress = createUnavailableTelegramCustomerIngressService(), outboxDispatcher, escalationAnswerDelivery, escalationTimePolicy, escalationQueue, localRun, tracing, onlineMonitoring, costLatencyBudgets, telegramAdmin, telegramAdminReply, telegramEscalationNotification, conversationLanguage, conversationProcessing, turnAssembly, knowledge, mediaProcessing, mediaRuntime, mediaDeletion, mediaRetention, customerResponseOutbox, escalation, unknownAnswerEscalation, ticketDeduplication, escalationPendingFollowUp }) {
+function createServiceBundle({ aiOperations = null, settings, persistence, staffAuth, serviceAuth, whatsappIngress, telegramCustomerIngress = createUnavailableTelegramCustomerIngressService(), outboxDispatcher, escalationAnswerDelivery, escalationTimePolicy, escalationQueue, localRun, tracing, onlineMonitoring, costLatencyBudgets, telegramAdmin, telegramAdminReply, telegramEscalationNotification, conversationLanguage, conversationProcessing, turnAssembly, knowledge, mediaProcessing, mediaRuntime, mediaDeletion, mediaRetention, customerResponseOutbox, escalation, unknownAnswerEscalation, ticketDeduplication, escalationPendingFollowUp }) {
   const catalog = createCatalogService({ settings });
   const estimate = createEstimateService({ settings });
   const repairIssues = createRepairIssueService({ settings });
@@ -110,6 +111,7 @@ function createServiceBundle({ settings, persistence, staffAuth, serviceAuth, wh
     services: { catalog, repairIssues, estimate, serviceArea, persistence },
   });
   return Object.freeze({
+    aiOperations,
     catalog,
     estimate,
     repairIssues,
@@ -566,7 +568,12 @@ export async function createRuntime({ env = process.env, driver, pool: suppliedP
     await conversationProcessing.start();
     await turnAssembly.start();
     await mediaRuntime.start();
-    const services = createServiceBundle({ settings, persistence, staffAuth, serviceAuth, whatsappIngress, telegramCustomerIngress, outboxDispatcher, escalationAnswerDelivery, escalationTimePolicy, escalationQueue, localRun, tracing, onlineMonitoring, costLatencyBudgets, telegramAdmin, telegramAdminReply, telegramEscalationNotification, conversationLanguage, conversationProcessing, turnAssembly, knowledge, mediaProcessing, mediaRuntime, mediaDeletion, mediaRetention, customerResponseOutbox, escalation, unknownAnswerEscalation, ticketDeduplication, escalationPendingFollowUp });
+    const aiOperations = createAiOperationsService({
+      pool,fixtureEnabled:config.telegramCustomer.enabled,
+      workerHealth:()=>bookAiFixtureWorker?.health()||{status:"stopped"},
+      componentHealth:{redis:()=>queueRuntime.health(),turn_assembly:()=>turnAssembly.health(),outbox:()=>outboxDispatcher.health()},
+    });
+    const services = createServiceBundle({ aiOperations, settings, persistence, staffAuth, serviceAuth, whatsappIngress, telegramCustomerIngress, outboxDispatcher, escalationAnswerDelivery, escalationTimePolicy, escalationQueue, localRun, tracing, onlineMonitoring, costLatencyBudgets, telegramAdmin, telegramAdminReply, telegramEscalationNotification, conversationLanguage, conversationProcessing, turnAssembly, knowledge, mediaProcessing, mediaRuntime, mediaDeletion, mediaRetention, customerResponseOutbox, escalation, unknownAnswerEscalation, ticketDeduplication, escalationPendingFollowUp });
     return Object.freeze({
       config,
       driver: "postgres",

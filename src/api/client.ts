@@ -1,6 +1,7 @@
 /** Typed HTTP client for the Core API. Runtime response schemas live in shared/. */
 
 import { z } from 'zod';
+import { aiOperationsOverviewSchema, aiAutomationActionSchema, aiAutomationResultSchema, aiRouteLabRequestSchema, aiRouteLabResultSchema, type AiRouteLabScenario, type AiAutomationAction } from '../../shared/contracts/aiOperations.js';
 import {
   adminOverviewResponseSchema,
   adminSettingsResponseSchema,
@@ -9,6 +10,7 @@ import {
   errorEnvelopeSchema,
   estimateSchema,
   estimateResponseSchema,
+  escalationQueueResponseSchema,
   healthStatusSchema,
   idempotencyKeySchema,
   publicBookingSchema,
@@ -249,6 +251,19 @@ export const api = {
   },
 
   staffMe: () => request('/staff/auth/me', staffLoginResponseSchema),
+
+  aiOperations: () => request('/staff/ai/overview', aiOperationsOverviewSchema),
+
+  runAiRouteLab: (scenario: AiRouteLabScenario) => request('/staff/ai/lab', aiRouteLabResultSchema,
+    {method:'POST',body:JSON.stringify(aiRouteLabRequestSchema.parse({scenario}))}),
+
+  aiEscalations: (cursor?: string) => request('/staff/ai/escalations?limit=25' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''), escalationQueueResponseSchema),
+
+  changeAiAutomation: (conversationId: string, command: AiAutomationAction) => {
+    const payload = aiAutomationActionSchema.parse(command);
+    return request(`/staff/ai/conversations/${encodeURIComponent(conversationId)}/automation`, aiAutomationResultSchema,
+      {method: 'POST', body: JSON.stringify(payload)});
+  },
 
   staffLogout: () => request('/staff/auth/logout', staffLogoutResponseSchema, { method: 'POST' }),
 

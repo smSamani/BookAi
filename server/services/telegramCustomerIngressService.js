@@ -113,10 +113,13 @@ export function createTelegramCustomerIngressService({ pool, adapter, recipientT
         await finish(); return { ignored: true };
       }
       const body = redactSensitiveText(normalized.text);
+      const automation = await client.query("SELECT automation_generation::text AS generation FROM conversations WHERE id=$1",[conversation.id]);
+      const automationGeneration = automation.rows[0]?.generation;
+      if (automationGeneration === undefined) throw repositoryConflict("Telegram conversation generation is unavailable.");
       const input = {
         channel: CHANNEL, conversationId: conversation.id, direction: "inbound", contentType: "text", senderType: "customer",
         senderRole: "customer", senderChannelIdentityId: identity.id, body, sanitizedText: body,
-        metadata: { connector: "telegram_customer", consentEpoch: String(consent.lastCommandSequence), channelSequence: String(sequence), ...(normalized.replyToExternalMessageId ? { replyToExternalMessageId: normalized.replyToExternalMessageId } : {}) },
+        metadata: { connector: "telegram_customer", consentEpoch: String(consent.lastCommandSequence), channelSequence: String(sequence), automationGeneration, ...(normalized.replyToExternalMessageId ? { replyToExternalMessageId: normalized.replyToExternalMessageId } : {}) },
         externalMessageId: normalized.externalMessageId, status: "received", createdAt: at, updatedAt: at,
       };
       const message = await repos.messageRepository.createInboundMessageIdempotent(input);

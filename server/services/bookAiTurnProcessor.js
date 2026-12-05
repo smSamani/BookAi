@@ -69,6 +69,7 @@ function isWorkflowFollowUp(type, state, turn) {
   const input = extractRepairGuidanceInput(turn);
   return Boolean(input.deviceCategory || input.issueScope || input.safetyCorrection || input.cancelled || input.correction);
 }
+const sameGrant = (current,grant) => current?.consentEpoch === grant.consentEpoch && current.automationGeneration === grant.automationGeneration;
 const HARD_POLICY = new Set(["SECURITY_BOUNDARY", "PROMPT_INJECTION", "CONTENT_UNUSABLE", "EMPTY_INPUT", "MALFORMED_INPUT"]);
 
 /** Fixture-only persisted customer-turn consumption. The SDK decides routing,
@@ -88,10 +89,10 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
     return { conversationId, consentGranted: Boolean(grant), automationAllowed: Boolean(grant) };
   } });
 
-  async function readStates(conversationId, epoch, executor = pool) {
+  async function readStates(conversationId, grant, executor = pool) {
     const rows = await executor.query(
-      "SELECT workflow_type, state_json FROM bookai_agent_workflow_states WHERE conversation_id=$1 AND consent_epoch=$2 ORDER BY updated_at DESC, last_turn_id DESC",
-      [conversationId,epoch],
+      "SELECT workflow_type, state_json FROM bookai_agent_workflow_states WHERE conversation_id=$1 AND consent_epoch=$2 AND automation_generation=$3 ORDER BY updated_at DESC, last_turn_id DESC",
+      [conversationId,grant.consentEpoch,grant.automationGeneration],
     );
     return Object.fromEntries(rows.rows.map(row => [row.workflow_type, stateSchemas[row.workflow_type].parse(row.state_json)]));
   }
@@ -105,13 +106,13 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
       const current = await createPostgresTelegramConsentRepository({ executor: client }).loadTurnGrant({
         conversationId: turn.conversationId, normalizedTurnId: turn.id, forUpdate: true,
       });
-      if (current?.consentEpoch !== grant.consentEpoch) throw new Error("Grant changed before workflow persistence.");
+      if (!sameGrant(current,grant)) throw new Error("Grant changed before workflow persistence.");
       if (checked) await client.query(
-        `INSERT INTO bookai_agent_workflow_states(conversation_id, consent_epoch, workflow_type, workflow_id, state_json, last_turn_id, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)
-         ON CONFLICT (conversation_id, consent_epoch, workflow_type) DO UPDATE SET
+        `INSERT INTO bookai_agent_workflow_states(conversation_id, consent_epoch, automation_generation, workflow_type, workflow_id, state_json, last_turn_id, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+         ON CONFLICT (conversation_id, consent_epoch, automation_generation, workflow_type) DO UPDATE SET
            workflow_id=EXCLUDED.workflow_id, state_json=EXCLUDED.state_json, last_turn_id=EXCLUDED.last_turn_id, updated_at=EXCLUDED.updated_at`,
-        [turn.conversationId,grant.consentEpoch,type,checked.workflowId,checked,turn.id,new Date(clock()).toISOString()],
+        [turn.conversationId,grant.consentEpoch,grant.automationGeneration,type,checked.workflowId,checked,turn.id,new Date(clock()).toISOString()],
       );
       const recorded = await client.query("UPDATE normalized_turns SET bookai_result_json=$2 WHERE id=$1 AND bookai_result_json IS NULL RETURNING id",[turn.id,checkedResult]);
       if (!recorded.rowCount) throw new Error("Turn result already persisted.");
@@ -128,7 +129,7 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
         // Serialize opt-out/pause against this already-confirmed booking submission.
         return withTransaction(pool, async client => {
           const current = await createPostgresTelegramConsentRepository({ executor: client }).loadTurnGrant({ ...scope, forUpdate: true });
-          if (current?.consentEpoch !== grant.consentEpoch) return { ok: false, error: { code: "TOOL_CONTEXT_INVALID", retryable: false } };
+          if (!sameGrant(current,grant)) return { ok: false, error: { code: "TOOL_CONTEXT_INVALID", retryable: false } };
           if (!context.confirmedOperation || !["awaiting_confirmation","failed"].includes(priorBooking?.status) || !priorBooking.review
             || priorBooking.workflowId !== context.invocationId) {
             return { ok: false, error: { code: "BOOKING_CONFIRMATION_REQUIRED", retryable: false } };
@@ -140,8 +141,9 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
              JOIN messages message ON message.id=outbox.message_id
              WHERE run.conversation_id=$1 AND run.workflow_id=$2 AND run.workflow_version=$3
                AND run.directive='SHOW_BOOKING_REVIEW' AND outbox.channel='telegram'
-               AND outbox.status IN ('sent','delivered','read') AND message.metadata_json->>'consentEpoch'=$4`,
-            [turn.conversationId,priorBooking.workflowId,priorBooking.review.reviewVersion,grant.consentEpoch],
+               AND outbox.status IN ('sent','delivered','read') AND message.metadata_json->>'consentEpoch'=$4
+               AND COALESCE(message.metadata_json->>'automationGeneration','0')=$5`,
+            [turn.conversationId,priorBooking.workflowId,priorBooking.review.reviewVersion,grant.consentEpoch,grant.automationGeneration],
           );
           const reviewSequence = Number(proof.rows[0]?.review_sequence);
           const membership = await client.query(
@@ -157,7 +159,7 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
         });
       }
       const current = await grants.loadTurnGrant(scope);
-      if (current?.consentEpoch !== grant.consentEpoch) return { ok: false, error: { code: "TOOL_CONTEXT_INVALID", retryable: false } };
+      if (!sameGrant(current,grant)) return { ok: false, error: { code: "TOOL_CONTEXT_INVALID", retryable: false } };
       return gateway.invoke(tool, input, context);
     } });
   }
@@ -215,7 +217,7 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
       let decision = record.bookai_route_json ? routeSchema.parse(record.bookai_route_json) : null;
       const policy=decision?.policy || (await conversationLanguage.resolveForTurn({conversationId:turn.conversationId,normalizedTurn:turn})).policy;
       turn=attachCustomerLanguageMetadata(turn,policy);
-      const states = await readStates(turn.conversationId, grant.consentEpoch);
+      const states = await readStates(turn.conversationId, grant);
       if (!decision) {
         const routing = await router.route({ normalizedTurn: turn });
         if (routing.route === "blocked") { await finish(lock, turnId, "failed", "consent_scope_blocked"); return { outcome: "blocked" }; }
@@ -231,7 +233,7 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
         decision=routeSchema.parse({type, classification:routing.classification,policy});
         await withTransaction(pool, async client => {
           const current=await createPostgresTelegramConsentRepository({executor:client}).loadTurnGrant({...scope,forUpdate:true});
-          if(current?.consentEpoch!==grant.consentEpoch) throw new Error("Grant changed before route persistence.");
+          if(!sameGrant(current,grant)) throw new Error("Grant changed before route persistence.");
           const saved=await client.query("UPDATE normalized_turns SET bookai_route_json=$2 WHERE id=$1 AND bookai_route_json IS NULL RETURNING id",[turnId,decision]);
           if(!saved.rowCount) throw new Error("Route already bound.");
         });
@@ -243,10 +245,10 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
           contentTrust:question?"customer_authored":"none",guidanceOutcome};
         const policyDecision=evaluateUnknownAnswerPolicy(input);
         if(policyDecision.action!=="escalate") return null;
-        const fingerprint=createHash("sha256").update(`${grant.consentEpoch}:${createTicketQuestionFingerprint({question,category:policyDecision.category,language:policy.locale})}`).digest("hex");
+        const fingerprint=createHash("sha256").update(`${grant.consentEpoch}:${grant.automationGeneration}:${createTicketQuestionFingerprint({question,category:policyDecision.category,language:policy.locale})}`).digest("hex");
         return withTransaction(pool,async client=>{
           const current=await createPostgresTelegramConsentRepository({executor:client}).loadTurnGrant({...scope,forUpdate:true});
-          if(current?.consentEpoch!==grant.consentEpoch) throw new Error("Grant changed before ticket creation.");
+          if(!sameGrant(current,grant)) throw new Error("Grant changed before ticket creation.");
           const result=await ticketDeduplication.process({...input,normalizedQuestionFingerprint:fingerprint,createOperationId:turn.id});
           if(!result.ticket||!["pending","notified","answered","delivery_pending"].includes(result.ticket.status)) throw new Error("Escalation could not be scheduled.");
           return result.ticket;
@@ -288,9 +290,10 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
            AND run.workflow_type=$5 AND run.directive=$6 AND run.response_request_id=$1 AND run.response_id IS NOT NULL
            AND run.channel='telegram' AND run.route='customer_response' AND run.status='completed'
            AND message.metadata_json->>'consentEpoch'=$7 AND message.metadata_json->>'sourceTurnId'=$1::text
+           AND COALESCE(message.metadata_json->>'automationGeneration','0')=$8
            AND message.metadata_json->>'responseId'=run.response_id::text`,
         [turnId,turn.conversationId,checkpoint.workflowId,checkpoint.workflowVersion,checkpoint.type,
-          checkpoint.type==="escalation_follow_up"?checkpoint.directive.responseKey:checkpoint.directive.action,grant.consentEpoch]);
+          checkpoint.type==="escalation_follow_up"?checkpoint.directive.responseKey:checkpoint.directive.action,grant.consentEpoch,grant.automationGeneration]);
       if(existing.rowCount){await finish(lock,turnId,"completed");return {outcome:"completed",route:checkpoint.type};}
       // Operator progress can supersede an unsent follow-up. Do not replace a
       // submitted response, but refresh its checkpoint to the active ticket.
@@ -305,7 +308,7 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
           checkpoint=resultSchema.parse(next);
           await withTransaction(pool,async client=>{
             const current=await createPostgresTelegramConsentRepository({executor:client}).loadTurnGrant({...scope,forUpdate:true});
-            if(current?.consentEpoch!==grant.consentEpoch) throw new Error("Grant changed before ticket checkpoint refresh.");
+            if(!sameGrant(current,grant)) throw new Error("Grant changed before ticket checkpoint refresh.");
             await client.query("UPDATE normalized_turns SET bookai_result_json=$2 WHERE id=$1",[turnId,checkpoint]);
           });
           if(checkpoint.type==="no_response"){await finish(lock,turnId,"completed");return {outcome:"no_automated_response"};}
@@ -315,7 +318,7 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
       const response = createCustomerResponseFlow({ config: { enabled: true }, enqueue: customerResponseOutbox.enqueue, approvedGuidanceResolver,
         getCurrentWorkflowVersion: async ({ workflowType, workflowId: requestedId }) => {
           if (workflowType === "escalation_follow_up") return (await escalation.getTicket({ ticketId: requestedId, conversationId: turn.conversationId }))?.stateVersion;
-          const stored = (await readStates(turn.conversationId, grant.consentEpoch))[workflowType];
+          const stored = (await readStates(turn.conversationId, grant))[workflowType];
           return stored?.workflowId === requestedId ? stored.version : null;
         } });
       await response.submit(createCustomerResponseRequest({ conversationId: turn.conversationId, normalizedTurnId: turn.id,

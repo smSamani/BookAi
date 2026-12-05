@@ -1,7 +1,7 @@
 ---
 type: Module
-title: Staff Dashboard (Admin + Technician)
-description: The unified staff workspace — approvals, repair queue, status control, and admin AI/coverage/pricing settings.
+title: Staff Dashboard (Admin, Technician and AI Operations)
+description: Unified staff workspace with permission-filtered admin, technician and fixture AI Operations tabs.
 resource: ../../../src/components/dashboard/
 tags: [architecture, frontend, dashboard, staff]
 status: stable
@@ -15,6 +15,18 @@ sources:
   - id: admin-panel
     resource: ../../../src/components/dashboard/AdminPanel.tsx
     title: Admin panel — queue, AI, coverage, pricing sections
+  - id: ai-operations
+    resource: ../../../src/components/dashboard/AiOperationsPanel.tsx
+    title: Sanitized AI operations and human oversight
+  - id: ai-operations-service
+    resource: ../../../server/services/aiOperationsService.js
+    title: Strict staff operational projection and audited generation controls
+  - id: ai-operations-migration
+    resource: ../../../server/db/migrations/0027_bookai_automation_takeover.sql
+    title: Conversation automation generation and staff event persistence
+  - id: synthetic-lab
+    resource: ../../../server/services/bookAiRouteLab.js
+    title: Fixed synthetic SDK routing checks without writes
   - id: technician-panel
     resource: ../../../src/components/dashboard/TechnicianPanel.tsx
     title: Technician panel — active job queue
@@ -127,8 +139,7 @@ TLS, distributed counters, and edge enforcement remain operational work.
 
 [P0-T05 operational readiness](../../../docs/delivery/operational-readiness-checklist.md) records future
 staff-facing production gates for individual staff auth, RBAC, AI Operations access, health/readiness,
-monitoring, human takeover, incident ownership, and runbook ownership. Implementation is pending; the
-current dashboard does not include AI Operations, readiness views, or escalation queues.
+monitoring, human takeover, incident ownership, and runbook ownership. BookAi now has a role-protected fixture AI Operations tab with safe recent conversations/runs, component health, turn/Outbox/escalation counts, read-only separate all-channel ticket queue, and human takeover. Production readiness and live provider integration remain pending.
 
 ## AdminPanel
 
@@ -171,3 +182,12 @@ expand for status change (`StatusControl`), history (`BookingTimeline`), and cha
   format backend TRY amounts with a hardcoded rate.
 - `AdminControlPanel`'s pricing/coverage saves are full-section `PATCH`es (send the whole array back), not
   per-item patches — partial updates will silently drop unmodified entries.
+
+
+## BookAi AI Operations (fixture mode)
+
+The dashboard filters tabs on the staff principal's actual permissions. The server independently enforces `ai_operations.read` for overview/escalations and `ai_operations.operate` for takeover/release and fixed synthetic routing lab. Staff session cookies and existing mutation-origin checks apply. No raw contents, target IDs, tokens, customer contact, checkpoint JSON, chain-of-thought or provider error payloads are projected. The node path is the recorded local run path, visualized as a small accessible sequence, not a reconstructed hidden model trace. The lab accepts a fixed scenario enum, executes the real SDK with a mock model and writes no booking, conversation, queue or provider state.
+
+Migration 0027 records every human-control operation by authenticated staff UUID and expected automation generation. The PostgreSQL trigger increments the generation on any conversation status change. The staff command compares both expected status and generation while locking the consent and conversation rows; exact operation replay returns historical evidence without repeating a transition, stale releases cannot undo a newer takeover. Turns, workflow checkpoints, queued automated/answer responses and booking review proof must match the same current automation generation and consent epoch. Release does not grant consent or replay old queued work, and fresh customer input is required. Consent notices are a narrowly scoped control-message exception: only the exact pending consent notice may send in an active conversation. A provider submission already started cannot be recalled.
+
+The overview's Telegram fixture indicator is configuration, not live reachability. The escalation queue retains its inherited all-channel read-only projection. Production LangSmith links, full interactive graph explorer, manual dead-letter changes, resolution/reassignment controls and a production staging lab are deferred — no replay controls for real bookings are exposed.

@@ -54,7 +54,7 @@ function assertExistingMatches(existing, message, command, grant) {
     || !message
     || message.conversationId !== command.conversationId
     || message.channel !== command.channel
-    || (command.channel === "telegram" && (!grant || message.metadata?.sourceTurnId !== command.normalizedTurnId || message.metadata?.consentEpoch !== grant.consentEpoch))
+    || (command.channel === "telegram" && (!grant || message.metadata?.sourceTurnId !== command.normalizedTurnId || message.metadata?.consentEpoch !== grant.consentEpoch || (message.metadata?.automationGeneration ?? "0") !== grant.automationGeneration))
     || message.recipientChannelIdentityId !== existing.recipientIdentityId
     || stableJson(comparableMetadata(message.metadata)) !== stableJson(comparableMetadata(provenanceMetadata(command)))) {
     throw repositoryConflict("The customer response idempotency key is bound to different delivery data.");
@@ -203,7 +203,7 @@ export function createCustomerResponseOutboxService({
           return { result: existing, traceRun: null };
         }
 
-        const metadata = { ...provenanceMetadata(command), ...(grant ? { consentEpoch: grant.consentEpoch, sourceTurnId: command.normalizedTurnId } : {}) };
+        const metadata = { ...provenanceMetadata(command), ...(grant ? { consentEpoch: grant.consentEpoch, automationGeneration: grant.automationGeneration, sourceTurnId: command.normalizedTurnId } : {}) };
         const message = await txRepositories.messageRepository.createMessage({
           id: randomUUID(),
           conversationId: conversation.id,

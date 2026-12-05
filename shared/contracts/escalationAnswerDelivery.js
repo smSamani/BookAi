@@ -43,6 +43,7 @@ export const escalationAnswerDeliveryMetadataSchema = z.strictObject({
   locale: supportedCustomerLocaleSchema,
   answerVersion: SAFE_CODE,
   consentEpoch: z.string().regex(/^[1-9][0-9]{0,15}$/u).optional(),
+  automationGeneration: z.string().regex(/^(0|[1-9][0-9]{0,15})$/u).optional(),
 });
 
 // The answer is persisted provider content, but it must still pass the same

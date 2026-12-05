@@ -62,7 +62,7 @@ export function createPostgresTelegramConsentRepository({ executor } = {}) {
   // model/caller-supplied epoch. A mixed or stale turn is never revived.
   async function loadTurnGrant({ conversationId, normalizedTurnId, forUpdate = false } = {}) {
     const result = await executor.query(
-      `SELECT conversation.id, consent.last_command_sequence::text AS epoch
+      `SELECT conversation.id, consent.last_command_sequence::text AS epoch, conversation.automation_generation::text AS automation_generation
        FROM normalized_turns turn
        JOIN conversations conversation ON conversation.id = turn.conversation_id
        JOIN channel_identities identity ON identity.id = conversation.channel_identity_id AND identity.channel = 'telegram'
@@ -78,13 +78,14 @@ export function createPostgresTelegramConsentRepository({ executor } = {}) {
              message.channel <> 'telegram' OR message.direction <> 'inbound'
              OR message.sender_channel_identity_id IS DISTINCT FROM identity.id
              OR message.metadata_json->>'consentEpoch' IS DISTINCT FROM consent.last_command_sequence::text
+             OR COALESCE(message.metadata_json->>'automationGeneration','0') IS DISTINCT FROM conversation.automation_generation::text
            )
          )
        ${forUpdate ? "FOR NO KEY UPDATE OF consent, conversation" : ""}`,
       [requiredUuid(normalizedTurnId, "normalizedTurnId"), requiredUuid(conversationId, "conversationId"), NOTICE_VERSION],
     );
     const row = result.rows[0];
-    return row ? Object.freeze({ conversationId: row.id, consentEpoch: row.epoch }) : null;
+    return row ? Object.freeze({ conversationId: row.id, consentEpoch: row.epoch, automationGeneration: row.automation_generation }) : null;
   }
   return Object.freeze({ find, record, loadEligibility, loadTurnGrant });
 }

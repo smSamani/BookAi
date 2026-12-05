@@ -488,6 +488,92 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
     }
   });
 
+  it("protects AI Operations by role and fences stale automation across human takeover", {timeout:30000}, async()=>{
+    const a=await grantAndTurn();
+    const b=await grantAndTurn(200002,10);
+    const queued=await queueResponse(a,"Synthetic obsolete response");
+    const runtimeEnv={...env,NODE_ENV:"test",PERSISTENCE_DRIVER:"postgres",TEST_DATABASE_URL:process.env.TEST_DATABASE_URL,
+      DATABASE_SSL:"disable",MESSAGING_IDENTITY_ENCRYPTION_KEY:Buffer.alloc(32,17).toString("base64")};
+    const runtime=await createRuntime({env:runtimeEnv,pool:database.pool,ownPool:false,telegramCustomerFetch:async()=>{throw new Error("No external calls");}});
+    const server=createServer({runtime});
+    await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+    const baseUrl=`http://127.0.0.1:${server.address().port}`;
+    async function request(path,{cookie,method="GET",body}={}){
+      const response=await fetch(baseUrl+path,{method,headers:{"content-type":"application/json",...(cookie?{cookie}:{})},
+        ...(body?{body:JSON.stringify(body)}:{})});
+      return {status:response.status,body:await response.json(),cookie:(response.headers.get("set-cookie")||"").split(";")[0]};
+    }
+    async function staff(role){
+      const email=`${role}@example.test`,password="Synthetic Fixture Password 2026!";
+      await runtime.services.staffAuth.createUser({email,password,displayName:"Fixture Staff",roleIds:[role]});
+      const result=await request("/api/staff/auth/login",{method:"POST",body:{email,password}});
+      assert.equal(result.status,200);
+      return result.cookie;
+    }
+    try {
+      const viewer=await staff("ai_operations_viewer");
+      const operator=await staff("ai_operations_operator");
+      const support=await staff("support");
+      const overview="/api/staff/ai/overview";
+      assert.equal((await request(overview)).status,401);
+      assert.equal((await request(overview,{cookie:support})).status,403);
+      const read=await request(overview,{cookie:viewer});
+      assert.equal(read.status,200);
+      assert.equal(read.body.conversations.length,2);
+      assert.doesNotMatch(JSON.stringify(read.body),/Synthetic status inquiry|Synthetic obsolete response|200001|200002|recipient|token|ciphertext/i);
+      const lab="/api/staff/ai/lab";
+      assert.equal((await request(lab,{cookie:viewer,method:"POST",body:{scenario:"sdk_status"}})).status,403);
+      const countsBefore=await database.pool.query("SELECT count(*) FROM local_agent_runs");
+      for(const scenario of ["missing_consent","human_takeover","human_request","sdk_status"]){
+        const result=await request(lab,{cookie:operator,method:"POST",body:{scenario}});
+        assert.equal(result.status,200);
+        assert.equal(result.body.passed,true);
+      }
+      assert.equal((await request(lab,{cookie:operator,method:"POST",body:{scenario:"sdk_status",text:"Fixture arbitrary text"}})).status,400);
+      assert.deepEqual((await database.pool.query("SELECT count(*) FROM local_agent_runs")).rows,countsBefore.rows);
+      const path=`/api/staff/ai/conversations/${a.conversation.id}/automation`;
+      const pause={operationId:randomUUID(),action:"pause",expectedStatus:"active",expectedGeneration:"0"};
+      assert.equal((await request(path,{cookie:viewer,method:"POST",body:pause})).status,403);
+      const paused=await request(path,{cookie:operator,method:"POST",body:pause});
+      assert.equal(paused.status,200);
+      assert.equal(paused.body.status,"paused_for_human");
+      assert.equal((await request(path,{cookie:operator,method:"POST",body:pause})).body.duplicate,true);
+      assert.equal((await request(path,{cookie:operator,method:"POST",body:{...pause,operationId:randomUUID()}})).status,409);
+      assert.equal(await consentRepo.loadTurnGrant({conversationId:a.conversation.id,normalizedTurnId:a.turnId}),null);
+      assert.ok(await consentRepo.loadTurnGrant({conversationId:b.conversation.id,normalizedTurnId:b.turnId}));
+      await send(200001,5,4,"Synthetic paused customer message");
+      const pausedMessage=(await repos.messageRepository.listMessagesForConversation(a.conversation.id)).find(m=>m.body==="Synthetic paused customer message");
+      const pausedTurn=await seedTurn(a.conversation.id,[pausedMessage]);
+      const release={operationId:randomUUID(),action:"release",expectedStatus:"paused_for_human",expectedGeneration:"1"};
+      const released=await request(path,{cookie:operator,method:"POST",body:release});
+      assert.equal(released.status,200);
+      assert.equal(released.body.status,"active");
+      assert.equal(await consentRepo.loadTurnGrant({conversationId:a.conversation.id,normalizedTurnId:a.turnId}),null);
+      assert.equal(await consentRepo.loadTurnGrant({conversationId:a.conversation.id,normalizedTurnId:pausedTurn}),null);
+      assert.equal((await dispatcher.process(queued)).outcome,"dead_letter");
+      await send(200001,6,5,"Synthetic fresh after release");
+      const freshMessage=(await repos.messageRepository.listMessagesForConversation(a.conversation.id)).find(m=>m.body==="Synthetic fresh after release");
+      const freshTurn=await seedTurn(a.conversation.id,[freshMessage]);
+      const grant=await consentRepo.loadTurnGrant({conversationId:a.conversation.id,normalizedTurnId:freshTurn});
+      assert.equal(grant.automationGeneration,"2");
+      assert.equal(grant.consentEpoch,"3");
+      assert.equal(Number((await database.pool.query("SELECT count(*) FROM bookai_automation_events WHERE conversation_id=$1",[a.conversation.id])).rows[0].count),2);
+      // Release human oversight is not a grant of customer consent.
+      const secondPause={...pause,operationId:randomUUID(),expectedGeneration:"2"};
+      assert.equal((await request(path,{cookie:operator,method:"POST",body:secondPause})).status,200);
+      // A delayed release from the previous human takeover cannot release the new one.
+      assert.equal((await request(path,{cookie:operator,method:"POST",body:{...release,operationId:randomUUID()}})).status,409);
+      await send(200001,7,6,"/stop");
+      assert.equal((await request(path,{cookie:operator,method:"POST",body:{...release,operationId:randomUUID(),expectedGeneration:"3"}})).status,200);
+      assert.equal((await consentRepo.find(a.identity.id)).status,"withdrawn");
+      assert.equal(await consentRepo.loadTurnGrant({conversationId:a.conversation.id,normalizedTurnId:freshTurn}),null);
+    }finally{
+      server.closeAllConnections?.();
+      await new Promise(resolve=>server.close(resolve));
+      await runtime.close();
+    }
+  });
+
   it("never sends pending work through a different customer bot", async () => {
     await send(200001, 1, 1, "/start");
     const a = await noticeFor(200001);

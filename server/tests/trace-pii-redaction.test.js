@@ -194,7 +194,7 @@ describe("LangSmith outbound trace privacy boundary", () => {
       }),
     });
     await adapter.traceRun(traceEnvelope());
-    await adapter.flush();
+    assert.equal((await adapter.flush({ timeoutMs: 5_000 })).status, "flushed");
     assert.equal(calls.length, 1);
     const payload = calls[0].runCreates[0];
     assert.deepEqual(payload.inputs, {});
@@ -222,7 +222,7 @@ describe("LangSmith outbound trace privacy boundary", () => {
     });
     await adapter.traceRun(traceEnvelope());
     await adapter.traceRun(traceEnvelope());
-    await adapter.flush();
+    assert.equal((await adapter.flush({ timeoutMs: 5_000 })).status, "flushed");
     assert.equal(calls.length, 1);
     assert.equal(adapter.getStats().failed, 1);
     assert.equal(adapter.getStats().exported, 1);
@@ -238,7 +238,7 @@ describe("LangSmith outbound trace privacy boundary", () => {
       payloadFactory: () => ({ inputs: { customerMessage: PHONE_A }, outputs: {} }),
     });
     await adapter.traceRun(traceEnvelope());
-    await adapter.flush();
+    assert.equal((await adapter.flush({ timeoutMs: 5_000 })).status, "flushed");
     assert.equal(calls, 0);
     assert.equal(adapter.getStats().failed, 1);
     await adapter.close();

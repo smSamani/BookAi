@@ -554,7 +554,7 @@ export function createPostgresOutboxRepository({ executor, pool, client } = {}) 
         if (current.channel === "telegram") {
           const eligibility = await queryExecutor.query(
             `SELECT consent.status AS consent_status, consent.notice_version, consent.notice_outbox_id, consent.last_command_sequence,
-                    conversation.status AS conversation_status, message.sender_type, message.metadata_json
+                    conversation.status AS conversation_status, conversation.automation_generation::text AS automation_generation, message.sender_type, message.metadata_json
               FROM telegram_customer_consents consent
               JOIN conversations conversation ON conversation.channel_identity_id = consent.identity_id
               JOIN messages message ON message.conversation_id = conversation.id AND message.id = $3
@@ -564,7 +564,8 @@ export function createPostgresOutboxRepository({ executor, pool, client } = {}) 
           const row = eligibility.rows[0];
           const notice = row?.sender_type === "system" && row?.metadata_json?.control === "consent_notice";
           const authorized = row?.conversation_status === "active" && row?.notice_version === TELEGRAM_CONSENT_NOTICE_VERSION
-            && (notice ? row.consent_status === "pending" && row.notice_outbox_id === current.id : row.consent_status === "granted" && row.metadata_json?.consentEpoch === String(row.last_command_sequence));
+            && (notice ? row.consent_status === "pending" && row.notice_outbox_id === current.id : row.consent_status === "granted" && row.metadata_json?.consentEpoch === String(row.last_command_sequence)
+              && (row.metadata_json?.automationGeneration ?? "0") === row.automation_generation);
           if (!authorized) throw repositoryConflict("Telegram customer delivery is not authorized.", {
             details: { reason: "telegram_delivery_not_authorized" },
           });

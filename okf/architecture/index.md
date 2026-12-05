@@ -22,7 +22,7 @@
 
 - [components/frontend-app.md](components/frontend-app.md) — the React SPA shell, routing, and state contexts.
 - [components/booking-flow.md](components/booking-flow.md) — the 3-step booking wizard and success screen.
-- [components/staff-dashboard.md](components/staff-dashboard.md) — the unified admin + technician dashboard.
+- [components/staff-dashboard.md](components/staff-dashboard.md) — the permission-filtered admin, technician and AI Operations dashboard.
 - [components/backend-api-server.md](components/backend-api-server.md) — the `server/app.js` HTTP router and its services.
 - [components/booking-store.md](components/booking-store.md) — booking persistence (JSON file adapter).
 - [components/messaging-persistence.md](components/messaging-persistence.md) — implemented PostgreSQL messaging tables, repository boundary, and Outbox authority.

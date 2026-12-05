@@ -11,7 +11,7 @@ import { useBooking } from './BookingContext';
  * steps back through the app instead of leaving it.
  */
 export type View = 'landing' | 'booking' | 'tracking' | 'dashboard';
-export type DashboardTab = 'admin' | 'technician';
+export type DashboardTab = 'admin' | 'technician' | 'ai';
 
 interface StoredLocation {
   view: View;

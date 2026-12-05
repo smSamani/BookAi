@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo } from 'react';
-import { ChevronLeft, LayoutDashboard, LogOut, Wrench } from 'lucide-react';
+import { ChevronLeft, LayoutDashboard, LogOut, Wrench, Bot } from 'lucide-react';
 import { useNavigation, type DashboardTab } from '../context/NavigationContext';
 import { useLocale } from '../context/LocaleContext';
 import { AdminPanel } from '../components/dashboard/AdminPanel';
+import { AiOperationsPanel } from '../components/dashboard/AiOperationsPanel';
 import { TechnicianPanel } from '../components/dashboard/TechnicianPanel';
 import { LanguageSwitcher } from '../components/LanguageSwitcher';
 import { useStaffAuth } from '../context/StaffAuthContext';
@@ -11,6 +12,7 @@ import { StaffLoginPage } from './StaffLoginPage';
 const TABS: { id: DashboardTab; label: string; sub: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'admin', label: 'Admin', sub: 'Approvals & overview', icon: LayoutDashboard },
   { id: 'technician', label: 'Technician', sub: 'Repair queue', icon: Wrench },
+  { id: 'ai', label: 'AI Operations', sub: 'Agent health & oversight', icon: Bot },
 ];
 
 /**
@@ -24,7 +26,8 @@ export const DashboardPage: React.FC = () => {
   const { principal, loading, logout, hasPermission } = useStaffAuth();
   const canAdmin = hasPermission('settings.read');
   const canTechnician = hasPermission('booking.staff.list');
-  const tabs = useMemo(() => TABS.filter((tab) => tab.id === 'admin' ? canAdmin : canTechnician), [canAdmin, canTechnician]);
+  const canAi = hasPermission('ai_operations.read');
+  const tabs = useMemo(() => TABS.filter((tab) => tab.id === 'admin' ? canAdmin : tab.id === 'technician' ? canTechnician : canAi), [canAdmin, canTechnician, canAi]);
 
   useEffect(() => {
     if (tabs.length > 0 && !tabs.some((tab) => tab.id === dashboardTab)) setDashboardTab(tabs[0].id);
@@ -66,7 +69,7 @@ export const DashboardPage: React.FC = () => {
                   active ? 'bg-primary text-on-primary border-primary' : 'bg-surface text-on-surface-variant border-outline-variant'
                 }`}
               >
-                <Icon className="w-4 h-4" /> {tab.id === 'admin' ? t('admin') : t('technician')}
+                <Icon className="w-4 h-4" /> {tab.id === 'admin' ? t('admin') : tab.id === 'technician' ? t('technician') : tab.label}
               </button>
             );
           })}
@@ -93,7 +96,7 @@ export const DashboardPage: React.FC = () => {
                   <Icon className="w-4 h-4" />
                 </div>
                 <div className="min-w-0">
-                  <div className="font-semibold text-sm text-on-background">{tab.id === 'admin' ? t('admin') : t('technician')}</div>
+                  <div className="font-semibold text-sm text-on-background">{tab.id === 'admin' ? t('admin') : tab.id === 'technician' ? t('technician') : tab.label}</div>
                   <div className="text-xs text-on-surface-variant truncate">{tab.sub}</div>
                 </div>
               </button>
@@ -104,7 +107,9 @@ export const DashboardPage: React.FC = () => {
         {/* Content */}
         <main className="flex-1 min-w-0 overflow-y-auto">
           <div className="max-w-6xl mx-auto px-5 py-6">
-            {dashboardTab === 'admin' && canAdmin ? <AdminPanel /> : <TechnicianPanel />}
+            {dashboardTab === 'admin' && canAdmin && <AdminPanel />}
+            {dashboardTab === 'technician' && canTechnician && <TechnicianPanel />}
+            {dashboardTab === 'ai' && canAi && <AiOperationsPanel />}
           </div>
         </main>
       </div>

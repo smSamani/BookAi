@@ -98,6 +98,7 @@ function assertExistingDelivery(existing, message, command, expected) {
     || !sameId(existing.recipientIdentityId, expected.recipientIdentityId)
     || existing.channel !== expected.channel || message.channel !== expected.channel
     || message.metadata?.consentEpoch !== expected.consentEpoch
+    || (expected.channel === "telegram" && (message.metadata?.automationGeneration ?? "0") !== expected.automationGeneration)
     || existing.content?.type !== "text"
     || existing.content?.text !== expected.text
     || message.body !== expected.text
@@ -207,13 +208,13 @@ export function createEscalationAnswerDeliveryService({ config, pool, repositori
           conversationId: answer.conversationId,
           locale,
           answerVersion: answer.answerVersion,
-          ...(grant ? { consentEpoch: grant.consentEpoch } : {}),
+          ...(grant ? { consentEpoch: grant.consentEpoch, automationGeneration: grant.automationGeneration } : {}),
         });
 
         let outbox;
         if (existing) {
           const message = await txRepositories.messageRepository.findMessageById(existing.messageId);
-          assertExistingDelivery(existing, message, command, { recipientIdentityId: identity.id, text, channel: identity.channel, consentEpoch: grant?.consentEpoch });
+          assertExistingDelivery(existing, message, command, { recipientIdentityId: identity.id, text, channel: identity.channel, consentEpoch: grant?.consentEpoch, automationGeneration: grant?.automationGeneration });
           outbox = existing;
         } else {
           const message = await txRepositories.messageRepository.createMessage({
@@ -244,7 +245,7 @@ export function createEscalationAnswerDeliveryService({ config, pool, repositori
           });
           if (!created.created) {
             const existingMessage = await txRepositories.messageRepository.findMessageById(created.outbox.messageId);
-            assertExistingDelivery(created.outbox, existingMessage, command, { recipientIdentityId: identity.id, text, channel: identity.channel, consentEpoch: grant?.consentEpoch });
+            assertExistingDelivery(created.outbox, existingMessage, command, { recipientIdentityId: identity.id, text, channel: identity.channel, consentEpoch: grant?.consentEpoch, automationGeneration: grant?.automationGeneration });
           }
           outbox = created.outbox;
         }

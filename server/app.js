@@ -17,6 +17,9 @@ import { TelegramAdminServiceError } from "./services/telegramAdminService.js";
 import { TelegramAdapterError } from "./integrations/telegram/errors.js";
 import { KnowledgeServiceError } from "./services/knowledgeService.js";
 import { AgentToolCoreError } from "./services/agentToolCoreService.js";
+import { runBookAiRouteLab } from "./services/bookAiRouteLab.js";
+import { AiOperationsError } from "./services/aiOperationsService.js";
+import { aiOperationsOverviewSchema, aiAutomationActionSchema, aiAutomationResultSchema, aiRouteLabRequestSchema, aiRouteLabResultSchema } from "../shared/contracts/aiOperations.js";
 import { EscalationQueueInputError } from "./services/escalationQueueService.js";
 import {
   adminOverviewResponseSchema,
@@ -734,6 +737,32 @@ async function route(req, res, runtime) {
         staff: req.staffPrincipal,
         expiresAt: req.staffSession.expiresAt,
       }));
+    }
+
+    if (req.method === "GET" && path === "/api/staff/ai/overview") {
+      if (!(await requireStaffPermission(req,res,runtime,"ai_operations.read"))) return;
+      if (url.searchParams.size) return badRequest(res,"AI operations overview does not accept filters.",[]);
+      return sendJson(res,200,aiOperationsOverviewSchema.parse(await runtime.services.aiOperations.overview()));
+    }
+    if (req.method === "POST" && path === "/api/staff/ai/lab") {
+      if (!(await requireStaffPermission(req,res,runtime,"ai_operations.operate"))) return;
+      if (!runtime.config?.telegramCustomer?.enabled) return sendError(res,503,{code:"fixture_disabled",category:"dependency",message:"The synthetic route lab requires isolated fixture mode.",retryable:false});
+      const parsed=aiRouteLabRequestSchema.safeParse(await readJson(req));
+      if(!parsed.success) return badRequest(res,"Synthetic route scenario is invalid.",validationMessages(parsed));
+      return sendJson(res,200,aiRouteLabResultSchema.parse(await runBookAiRouteLab(parsed.data)));
+    }
+    const automationMatch=path.match(/^\/api\/staff\/ai\/conversations\/([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\/automation$/i);
+    if (req.method === "POST" && automationMatch) {
+      if (!(await requireStaffPermission(req,res,runtime,"ai_operations.operate"))) return;
+      const parsed=aiAutomationActionSchema.safeParse(await readJson(req));
+      if(!parsed.success) return badRequest(res,"AI automation request failed validation.",validationMessages(parsed));
+      try {
+        const result=await runtime.services.aiOperations.changeAutomation({conversationId:automationMatch[1].toLowerCase(),staffUserId:req.staffPrincipal.id,command:parsed.data});
+        return sendJson(res,200,aiAutomationResultSchema.parse(result));
+      } catch(error) {
+        if(error instanceof AiOperationsError) return sendError(res,error.status,{code:error.code,category:error.status===409?"conflict":error.status===404?"not_found":"dependency",message:error.message,retryable:false});
+        throw error;
+      }
     }
 
     if (req.method === "GET" && path === "/api/staff/ai/escalations") {

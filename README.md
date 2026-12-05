@@ -28,4 +28,13 @@ The Core API owns booking references, pricing, catalog, authoritative status, an
 
 The imported historical planning files document the original WAHA transport. BookAi's target customer channel is the official Telegram Bot API with a dedicated customer bot distinct from the operator escalation bot. Both are disabled until explicitly configured and verified. No production deployment or actual messages are authorized.
 
-The next orchestration milestone uses the official OpenAI Agents SDK, retaining deterministic application-owned workflow and persistence boundaries while replacing the imported LangGraph orchestration incrementally.
+The active fixture orchestration uses the official OpenAI Agents SDK, retaining deterministic application-owned workflow and persistence boundaries. Legacy standalone LangGraph exports remain compatible during the migration. The worker requires explicit programmatic fixture injection, safe generated PostgreSQL schema, local Redis, and separate mocked Telegram transport.
+
+The fully local fixture scenario can be run with the disposable test database and Redis configured:
+
+```sh
+node --test server/tests/bookai-fixture-runtime.test.js server/tests/bookai-fixture-worker.test.js server/tests/telegram-customer-ingress.test.js
+npm run verify:release -- --profile main
+```
+
+See [PROJECT_PROGRESS.md](PROJECT_PROGRESS.md) for verified test counts, actual CI results, fixture-only limitations and rollback commits. AI Operations is visible only to staff with the corresponding authenticated role.
