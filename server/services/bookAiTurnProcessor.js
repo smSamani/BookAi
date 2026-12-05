@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { idempotencyKeySchema, isoTimestamp } from "../../shared/contracts/common.js";
+import { BOOKING_DRAFT_DEFAULT_INACTIVITY_TTL_MS } from "../config/bookingDraft.js";
 import { languagePolicyResultSchema } from "../../shared/contracts/customerLanguage.js";
 import { intentClassifierResultSchema } from "../../shared/contracts/intentClassification.js";
 import { createHash } from "node:crypto";
@@ -21,6 +23,7 @@ import { createCustomerResponseFlow, createCustomerResponseRequest } from "../..
 import { attachCustomerLanguageMetadata } from "../../agent/src/language/policy.js";
 import { evaluateUnknownAnswerPolicy } from "../../agent/src/policies/unknownAnswerPolicy.js";
 import { createTicketQuestionFingerprint } from "./ticketQuestionFingerprint.js";
+import { hasUnresolvedBookingAuthorization } from "../repositories/postgres/bookAiBookingAuthorization.js";
 import { createPostgresTelegramConsentRepository } from "../repositories/postgres/postgresTelegramConsentRepository.js";
 import { withTransaction } from "../db/transaction.js";
 import { assertGeneratedTestSchema } from "../db/testSafety.js";
@@ -30,14 +33,20 @@ const configs = Object.freeze({
   status: resolveStatusFlowConfig({ env: { STATUS_FLOW_ENABLED: "true" } }),
   repair_guidance: resolveRepairGuidanceConfig({ env: { REPAIR_GUIDANCE_ENABLED: "true" } }),
 });
-const stateSchemas = Object.freeze({ booking: bookingWorkflowStateSchema, status: statusWorkflowStateSchema, repair_guidance: repairGuidanceStateSchema, repairGuidanceDirectiveSchema });
+const stateSchemas = Object.freeze({ booking: bookingWorkflowStateSchema, status: statusWorkflowStateSchema, repair_guidance: repairGuidanceStateSchema });
 const terminal = {
   booking: new Set(["completed", "cancelled"]),
   status: new Set(["completed", "cancelled", "expired"]),
   repair_guidance: new Set(["ready", "escalation_required", "cancelled", "failed", "expired"]),
 };
 const routeSchema = z.strictObject({ type: z.enum(["booking","status","repair_guidance","human_help","unknown"]),
-  classification: intentClassifierResultSchema, policy: languagePolicyResultSchema });
+  classification: intentClassifierResultSchema, policy: languagePolicyResultSchema, evaluatedAt: isoTimestamp });
+const bookingAuthorizationSchema=z.strictObject({
+  workflowId:z.string().uuid(),reviewVersion:z.number().int().positive(),
+  consentEpoch:z.string().regex(/^[1-9][0-9]{0,15}$/),automationGeneration:z.string().regex(/^(0|[1-9][0-9]{0,15})$/),
+  idempotencyKey:idempotencyKeySchema,inputDigest:z.string().regex(/^[a-f0-9]{64}$/),
+  evaluatedAt:isoTimestamp,authorizedAt:isoTimestamp,
+});
 const resultSchema = z.discriminatedUnion("type", [
   ...Object.entries({ booking:bookingDirectiveSchema, status:statusDirectiveSchema, repair_guidance:repairGuidanceDirectiveSchema,
     escalation_follow_up:escalationFollowUpDirectiveSchema }).map(([type,directive]) => z.strictObject({
@@ -112,22 +121,23 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
          ON CONFLICT (conversation_id, consent_epoch, automation_generation, workflow_type) DO UPDATE SET
            workflow_id=EXCLUDED.workflow_id, state_json=EXCLUDED.state_json, last_turn_id=EXCLUDED.last_turn_id, updated_at=EXCLUDED.updated_at`,
-        [turn.conversationId,grant.consentEpoch,grant.automationGeneration,type,checked.workflowId,checked,turn.id,new Date(clock()).toISOString()],
+        [turn.conversationId,grant.consentEpoch,grant.automationGeneration,type,checked.workflowId,checked,turn.id,checked.updatedAt],
       );
       const recorded = await client.query("UPDATE normalized_turns SET bookai_result_json=$2 WHERE id=$1 AND bookai_result_json IS NULL RETURNING id",[turn.id,checkedResult]);
       if (!recorded.rowCount) throw new Error("Turn result already persisted.");
     });
   }
 
-  function scopedGateway(turn, grant, priorBooking) {
+  function scopedGateway(turn, grant, priorBooking, evaluatedAt) {
     return Object.freeze({ enabled: true, async invoke(tool, input, context) {
       if (context?.conversationId !== turn.conversationId || context?.normalizedTurnId !== turn.id) {
         return { ok: false, error: { code: "TOOL_CONTEXT_INVALID", retryable: false } };
       }
       const scope = { conversationId: turn.conversationId, normalizedTurnId: turn.id };
       if (tool === "create_booking") {
-        // Serialize opt-out/pause against this already-confirmed booking submission.
-        return withTransaction(pool, async client => {
+        // Reserve the exact, still-current confirmation before any Core side effect.
+        // A committed reservation is the retry boundary, not classification time.
+        const reserved=await withTransaction(pool, async client => {
           const current = await createPostgresTelegramConsentRepository({ executor: client }).loadTurnGrant({ ...scope, forUpdate: true });
           if (!sameGrant(current,grant)) return { ok: false, error: { code: "TOOL_CONTEXT_INVALID", retryable: false } };
           if (!context.confirmedOperation || !["awaiting_confirmation","failed"].includes(priorBooking?.status) || !priorBooking.review
@@ -155,7 +165,38 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
             !membership.rows.every(row => Number.isSafeInteger(Number(row.sequence)) && Number(row.sequence)>reviewSequence)) {
             return { ok: false, error: { code: "BOOKING_CONFIRMATION_REQUIRED", retryable: false } };
           }
-          return gateway.invoke(tool, input, context);
+          const inputDigest=createHash("sha256").update(JSON.stringify(input)).digest("hex");
+          const candidate={workflowId:priorBooking.workflowId,reviewVersion:priorBooking.review.reviewVersion,
+            consentEpoch:grant.consentEpoch,automationGeneration:grant.automationGeneration,idempotencyKey:context.idempotencyKey,inputDigest,evaluatedAt};
+          const stored=(await client.query("SELECT bookai_booking_authorization_json FROM normalized_turns WHERE id=$1",[turn.id])).rows[0]?.bookai_booking_authorization_json;
+          if(stored){
+            const exact=bookingAuthorizationSchema.parse(stored);
+            if(Object.keys(candidate).some(key=>candidate[key]!==exact[key])) return {ok:false,error:{code:"BOOKING_CONFIRMATION_REQUIRED",retryable:false}};
+            return {ok:true,authorization:exact};
+          }
+          const authorizedAt=new Date(clock()).toISOString();
+          const reviewRequested=Date.parse(priorBooking.confirmation.requestedAt);
+          if(!Number.isFinite(reviewRequested)||Date.parse(authorizedAt)-reviewRequested>configs.booking.confirmationMaxAgeMs||
+             Date.parse(authorizedAt)-Date.parse(priorBooking.updatedAt)>=BOOKING_DRAFT_DEFAULT_INACTIVITY_TTL_MS){
+            return {ok:false,error:{code:"BOOKING_CONFIRMATION_REQUIRED",retryable:false}};
+          }
+          const authorization=bookingAuthorizationSchema.parse({...candidate,authorizedAt});
+          const saved=await client.query("UPDATE normalized_turns SET bookai_booking_authorization_json=$2 WHERE id=$1 AND bookai_booking_authorization_json IS NULL RETURNING id",[turn.id,authorization]);
+          if(!saved.rowCount)throw new Error("Booking authorization already reserved.");
+          return {ok:true,authorization};
+        });
+        if(!reserved.ok)return reserved;
+        // Recheck the current consent/automation scope and exact durable marker
+        // under locks and hold them for the bounded Core API submission.
+        return withTransaction(pool, async client=>{
+          const current=await createPostgresTelegramConsentRepository({executor:client}).loadTurnGrant({...scope,forUpdate:true});
+          if(!sameGrant(current,grant))return {ok:false,error:{code:"TOOL_CONTEXT_INVALID",retryable:false}};
+          const stored=(await client.query("SELECT bookai_booking_authorization_json FROM normalized_turns WHERE id=$1",[turn.id])).rows[0]?.bookai_booking_authorization_json;
+          const authorization=bookingAuthorizationSchema.safeParse(stored);
+          if(!authorization.success||Object.keys(reserved.authorization).some(key=>authorization.data[key]!==reserved.authorization[key])){
+            return {ok:false,error:{code:"BOOKING_CONFIRMATION_REQUIRED",retryable:false}};
+          }
+          return gateway.invoke(tool,input,context);
         });
       }
       const current = await grants.loadTurnGrant(scope);
@@ -209,12 +250,23 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
       const scope = { conversationId: turnRow.conversationId, normalizedTurnId: turnId };
       const grant = await grants.loadTurnGrant(scope);
       if (!grant) { await finish(lock, turnId, "failed", "consent_scope_blocked"); return { outcome: "blocked" }; }
+      // A prior authorization with no positively recorded Core outcome may
+      // already have created a booking. Do not permit new automated work in
+      // that scope until a human reviews and explicitly releases it.
+      if(await hasUnresolvedBookingAuthorization(lock,turnRow.conversationId,turnId)){
+        await finish(lock,turnId,"failed","booking_resolution_required");
+        return {outcome:"blocked"};
+      }
       const parts = await repositories.normalizedTurnRepository.listParts(turnId);
       let turn = normalizedTurnSchema.parse({ id: turnId, conversationId: turnRow.conversationId,
         processingBatchId: turnRow.processingBatchId, parts: parts.map(p => p.contract),
         createdAt: turnRow.createdAt, replyReference: null, languageHint: null, channel: "telegram", metadata: {} });
-      const record = (await lock.query("SELECT bookai_route_json, bookai_result_json FROM normalized_turns WHERE id=$1",[turnId])).rows[0];
+      const record = (await lock.query("SELECT bookai_route_json, bookai_result_json, bookai_booking_authorization_json FROM normalized_turns WHERE id=$1",[turnId])).rows[0];
       let decision = record.bookai_route_json ? routeSchema.parse(record.bookai_route_json) : null;
+      const evaluatedAt=decision?.evaluatedAt || new Date(clock()).toISOString();
+      const authorization=record.bookai_booking_authorization_json?bookingAuthorizationSchema.parse(record.bookai_booking_authorization_json):null;
+      const workflowEvaluatedAt=authorization?.evaluatedAt||new Date(clock()).toISOString();
+      const evaluationClock=()=>new Date(workflowEvaluatedAt);
       const policy=decision?.policy || (await conversationLanguage.resolveForTurn({conversationId:turn.conversationId,normalizedTurn:turn})).policy;
       turn=attachCustomerLanguageMetadata(turn,policy);
       const states = await readStates(turn.conversationId, grant);
@@ -230,7 +282,7 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
             if (states[candidate] && !terminal[candidate].has(states[candidate].status) && isWorkflowFollowUp(candidate,states[candidate],turn)) { type = candidate; break; }
           }
         }
-        decision=routeSchema.parse({type, classification:routing.classification,policy});
+        decision=routeSchema.parse({type, classification:routing.classification,policy,evaluatedAt});
         await withTransaction(pool, async client => {
           const current=await createPostgresTelegramConsentRepository({executor:client}).loadTurnGrant({...scope,forUpdate:true});
           if(!sameGrant(current,grant)) throw new Error("Grant changed before route persistence.");
@@ -257,11 +309,14 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
       let checkpoint=record.bookai_result_json ? resultSchema.parse(record.bookai_result_json) : null;
       if (!checkpoint) {
         const type=decision.type;
-        const scoped=scopedGateway(turn,grant,states.booking);
+        // Match the existing booking draft inactivity policy without allowing
+        // a later retry to change the original turn's confirmation clock.
+        const bookingExpired=states.booking && Date.parse(workflowEvaluatedAt)-Date.parse(states.booking.updatedAt)>=BOOKING_DRAFT_DEFAULT_INACTIVITY_TTL_MS;
+        const scoped=scopedGateway(turn,grant,bookingExpired?null:states.booking,workflowEvaluatedAt);
         if (stateSchemas[type]) {
           let previousState=states[type]||null;
-          if(previousState&&terminal[type].has(previousState.status)&&previousState.lastAppliedTurnId!==turn.id) previousState=null;
-          const args={normalizedTurn:turn,previousState,gateway:scoped,config:configs[type],clock,knowledgeGateway};
+          if(previousState&&((type==="booking"&&bookingExpired)||(terminal[type].has(previousState.status)&&previousState.lastAppliedTurnId!==turn.id))) previousState=null;
+          const args={normalizedTurn:turn,previousState,gateway:scoped,config:configs[type],clock:evaluationClock,knowledgeGateway};
           const result=type==="booking" ? await advanceBookingWorkflow(args)
             : type==="status" ? await advanceStatusWorkflow(args) : await advanceRepairGuidanceWorkflow(args);
           checkpoint={type,workflowId:result.state.workflowId,workflowVersion:result.state.version,directive:result.directive};
@@ -330,8 +385,13 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
       // Keep a claimed turn recoverable: repeat processing has stable Core and Outbox idempotency.
       return { outcome: "deferred" };
     } finally {
-      if (locked) await lock.query("SELECT pg_advisory_unlock(hashtextextended($1,0))", [`bookai-agent:${turnRow.conversationId}`]).catch(() => undefined);
-      lock.release();
+      let unlockFailure;
+      if (locked) {
+        try { await lock.query("SELECT pg_advisory_unlock(hashtextextended($1,0))", [`bookai-agent:${turnRow.conversationId}`]); }
+        catch (error) { unlockFailure=error; }
+      }
+      // A pooled connection with an unverified session lock must be discarded.
+      lock.release(unlockFailure);
     }
   }
 

@@ -15,7 +15,7 @@ export const aiOperationsOverviewSchema = z.strictObject({
   outbox:counts,
   escalations:counts,
   conversations:z.array(z.strictObject({
-    conversationId:z.string().uuid(),status,generation,consent:z.enum(["pending","granted","withdrawn","unknown"]),
+    conversationId:z.string().uuid(),status,generation,requiresBookingReview:z.boolean(),consent:z.enum(["pending","granted","withdrawn","unknown"]),
     updatedAt:isoTimestamp,
   })).max(50),
   runs:z.array(z.strictObject({
@@ -27,8 +27,9 @@ export const aiOperationsOverviewSchema = z.strictObject({
 });
 export const aiAutomationActionSchema=z.strictObject({
   operationId:z.string().uuid(),action:z.enum(["pause","release"]),
-  expectedStatus:z.enum(["active","paused_for_human"]),expectedGeneration:generation,
+  expectedStatus:z.enum(["active","paused_for_human"]),expectedGeneration:generation,bookingReviewAcknowledged:z.boolean().default(false),
 }).superRefine((value,ctx)=>{
+  if(value.action==="pause"&&value.bookingReviewAcknowledged)ctx.addIssue({code:"custom",path:["bookingReviewAcknowledged"],message:"Booking review can only be acknowledged on release."});
   if((value.action==="pause")!==(value.expectedStatus==="active"))ctx.addIssue({code:"custom",path:["expectedStatus"],message:"Invalid expected status for action."});
 });
 export const aiAutomationResultSchema=z.strictObject({

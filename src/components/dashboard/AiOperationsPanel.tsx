@@ -56,11 +56,13 @@ export function AiOperationsPanel() {
     const action = conversation.status === 'active' ? 'pause' : 'release';
     if (!window.confirm(action === 'pause'
       ? 'Pause automated replies and invalidate queued automation for this conversation?'
-      : 'Release human takeover? Only new eligible customer messages can start automation. This does not grant consent.')) return;
+      : conversation.requiresBookingReview
+        ? 'Confirm you have verified the uncertain booking outcome in Core and reviewed it before releasing. No prior booking will be replayed.'
+        : 'Release human takeover? Only new eligible customer messages can start automation. This does not grant consent.')) return;
     setBusy(conversation.conversationId); setFeedback(null); setError(null);
     try {
       await api.changeAiAutomation(conversation.conversationId, {
-        operationId: crypto.randomUUID(), action, expectedStatus: action === 'pause' ? 'active' : 'paused_for_human', expectedGeneration: conversation.generation,
+        operationId: crypto.randomUUID(), action, expectedStatus: action === 'pause' ? 'active' : 'paused_for_human', expectedGeneration: conversation.generation, bookingReviewAcknowledged: action === 'release' && conversation.requiresBookingReview,
       });
       setFeedback(action === 'pause' ? 'Human takeover is active.' : 'Conversation released; customer consent remains required.');
       await refresh();
@@ -101,7 +103,7 @@ export function AiOperationsPanel() {
           <table className="w-full text-left text-sm"><thead className="text-xs uppercase text-on-surface-variant"><tr><th className="pb-2">Conversation</th><th>Status</th><th>Consent</th><th>Updated</th>{canOperate && <th>Oversight</th>}</tr></thead>
             <tbody>{overview.conversations.map(item => <tr key={item.conversationId} className="border-t border-outline-variant">
               <td className="py-3 pr-3 font-mono" title={item.conversationId}>{short(item.conversationId)}</td>
-              <td className="capitalize pr-3">{human(item.status)}</td><td className="capitalize pr-3">{item.consent}</td><td className="pr-3 whitespace-nowrap text-xs">{time(item.updatedAt)}</td>
+              <td className="capitalize pr-3">{human(item.status)}{item.requiresBookingReview && <span className="block text-xs text-error font-semibold">Booking review required</span>}</td><td className="capitalize pr-3">{item.consent}</td><td className="pr-3 whitespace-nowrap text-xs">{time(item.updatedAt)}</td>
               {canOperate && <td>{overview.fixtureEnabled && (item.status === 'active' || item.status === 'paused_for_human') && <button
                 className="inline-flex items-center gap-1 border border-outline-variant rounded-md px-2 py-1 disabled:opacity-50"
                 disabled={!!busy} onClick={() => void change(item)}>{item.status === 'active' ? <><Pause className="w-3 h-3" /> Pause</> : <><Play className="w-3 h-3" /> Release</>}</button>}</td>}

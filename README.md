@@ -30,9 +30,10 @@ The imported historical planning files document the original WAHA transport. Boo
 
 The active fixture orchestration uses the official OpenAI Agents SDK, retaining deterministic application-owned workflow and persistence boundaries. Legacy standalone LangGraph exports remain compatible during the migration. The worker requires explicit programmatic fixture injection, safe generated PostgreSQL schema, local Redis, and separate mocked Telegram transport.
 
-The fully local fixture scenario can be run with the disposable test database and Redis configured:
+The fully local fixture scenario can be run with the disposable test database and Redis configured. See the [Cloud fixture runbook](docs/delivery/bookai-fixture-runbook.md) for setup, smoke, interactive staff UI and cleanup:
 
 ```sh
+npm run demo:fixture -- --smoke --seed-booking
 node --test server/tests/bookai-fixture-runtime.test.js server/tests/bookai-fixture-worker.test.js server/tests/telegram-customer-ingress.test.js
 npm run verify:release -- --profile main
 ```

@@ -40,7 +40,8 @@
     "agent:checkpoint:setup": "node agent/scripts/setup-checkpointer.mjs",
     "test:server": "node --test server/tests/*.test.js",
     "test": "node --test server/tests/*.test.js",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "demo:fixture": "node scripts/bookai/fixture-demo.mjs"
   },
   "dependencies": {
     "@langchain/core": "1.2.4",

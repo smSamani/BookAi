@@ -160,7 +160,8 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
         if(enqueueFault==="after"){enqueueFault=null;throw new Error("Synthetic failure after enqueue");}
         return result;
       }};
-      const processor=createBookAiTurnProcessor({pool:database.pool,repositories:repos,model,gateway,
+      let workflowTime=Date.now();
+      const processor=createBookAiTurnProcessor({pool:database.pool,repositories:repos,model,gateway,clock:()=>new Date(workflowTime),
         knowledgeGateway:{async getApprovedGuidance(){throw new Error("Not expected");}},
         customerResponseOutbox:responseOutbox,conversationLanguage:runtime.services.conversationLanguage,
         ticketDeduplication:runtime.services.ticketDeduplication,escalation:runtime.services.escalation});
@@ -190,7 +191,7 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
         config:resolveTurnAssemblyConfig({env:{TURN_ASSEMBLY_ENABLED:"true"},queue:{enabled:true}}),
         clock:()=>new Date(assemblyTime),
       });
-      async function bookingTurn(text, deliver=true, expectDeferred=false) {
+      async function bookingTurn(text, deliver=true, expectDeferred=false, expectedRoute="booking") {
         await send(user,(lastSequence.get(user)||0)+1,event++,text);
         const messages=await repos.messageRepository.listMessagesForConversation(b.conversation.id);
         const message=messages.filter(m=>m.direction==="inbound").at(-1);
@@ -200,9 +201,10 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
         assemblyTime+=3000;
         const finalized=await assembly.processJob({data:{normalizedTurnId:turnId}});
         assert.equal(finalized.outcome,"finalized");
+        workflowTime=Math.max(workflowTime+1,Date.now());
         const processed=await processor.processReadyTurn(turnId);
         if(expectDeferred){assert.deepEqual(processed,{outcome:"deferred"});return {turnId};}
-        assert.deepEqual(processed,{outcome:"completed",route:"booking"});
+        assert.deepEqual(processed,{outcome:"completed",route:expectedRoute});
         const run=(await database.pool.query("SELECT outbox_message_id,directive FROM local_agent_runs WHERE source_turn_id=$1",[turnId])).rows[0];
         assert.ok(run);
         if(deliver) assert.equal((await dispatcher.process(run.outbox_message_id)).outcome,"sent");
@@ -224,6 +226,8 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
       assert.equal(early.run.directive,"SAFE_FAILURE");
       assert.equal(await count(),0);
       assert.equal((await dispatcher.process(step.run.outbox_message_id)).outcome,"sent");
+      const interrupted=await bookingTurn("Where is my repair?",true,false,"status");
+      assert.equal(interrupted.run.directive,"ASK_STATUS_REFERENCE");
       // Inject a local DB checkpoint failure after Core has accepted the booking.
       await database.pool.query(`CREATE FUNCTION fixture_fail_booking_checkpoint() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN IF NEW.bookai_result_json->'directive'->>'action'='BOOKING_CREATED' THEN RAISE EXCEPTION 'synthetic checkpoint failure'; END IF; RETURN NEW; END $$;
@@ -231,14 +235,54 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
         FOR EACH ROW EXECUTE FUNCTION fixture_fail_booking_checkpoint();`);
       const confirmation=await bookingTurn("CONFIRM",false,true);
       assert.equal(await count(),1);
+      assert.ok((await database.pool.query("SELECT bookai_booking_authorization_json FROM normalized_turns WHERE id=$1",[confirmation.turnId])).rows[0].bookai_booking_authorization_json);
       await database.pool.query("DROP TRIGGER fixture_fail_booking_checkpoint ON normalized_turns");
       const beforeRetry=modelCalls;
+      workflowTime+=25*60*60*1000; // Accepted Core booking replay uses the original authorization clock.
       modelIntent="status";
       assert.deepEqual(await processor.processReadyTurn(confirmation.turnId),{outcome:"completed",route:"booking"});
       assert.equal(modelCalls,beforeRetry);
       assert.equal((await database.pool.query("SELECT directive FROM local_agent_runs WHERE source_turn_id=$1",[confirmation.turnId])).rows[0].directive,"BOOKING_CREATED");
       assert.equal(await count(),1);
       assert.deepEqual(await processor.processReadyTurn(confirmation.turnId),{outcome:"noop"});
+      assert.equal(await count(),1);
+      // A genuinely new booking draft expires after the existing 24h policy.
+      modelIntent="booking";
+      const draftText="I need an iPhone 15 screen repair for pickup in 34000. My name is Fixture Customer and my phone is +900000000000";
+      let expiring=await bookingTurn(draftText);
+      for(let i=0;i<6&&expiring.run.directive!=="SHOW_BOOKING_REVIEW";i++) expiring=await bookingTurn(answers[expiring.run.directive]);
+      assert.equal(expiring.run.directive,"SHOW_BOOKING_REVIEW");
+      const beforeExpiry=(await database.pool.query("SELECT workflow_id FROM bookai_agent_workflow_states WHERE conversation_id=$1 AND workflow_type='booking'",[b.conversation.id])).rows[0].workflow_id;
+      // Classifying confirmation is not authorizing Core. Fail marker persistence
+      // and result checkpoint to emulate interruption before any submission.
+      await database.pool.query(`CREATE FUNCTION fixture_fail_before_authorization() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'synthetic failure before authorization'; END $$;
+        CREATE TRIGGER fixture_fail_authorization BEFORE UPDATE OF bookai_booking_authorization_json ON normalized_turns
+          FOR EACH ROW EXECUTE FUNCTION fixture_fail_before_authorization();
+        CREATE TRIGGER fixture_fail_result BEFORE UPDATE OF bookai_result_json ON normalized_turns
+          FOR EACH ROW EXECUTE FUNCTION fixture_fail_before_authorization();`);
+      modelIntent="unknown";
+      const expired=await bookingTurn("CONFIRM",false,true);
+      assert.equal(await count(),1);
+      const preAuth=(await database.pool.query("SELECT bookai_route_json,bookai_booking_authorization_json FROM normalized_turns WHERE id=$1",[expired.turnId])).rows[0];
+      assert.equal(preAuth.bookai_route_json.type,"booking");
+      assert.equal(preAuth.bookai_booking_authorization_json,null);
+      await database.pool.query("DROP TRIGGER fixture_fail_authorization ON normalized_turns; DROP TRIGGER fixture_fail_result ON normalized_turns");
+      workflowTime+=25*60*60*1000;
+      assert.deepEqual(await processor.processReadyTurn(expired.turnId),{outcome:"completed",route:"booking"});
+      assert.equal((await database.pool.query("SELECT directive FROM local_agent_runs WHERE source_turn_id=$1",[expired.turnId])).rows[0].directive,"ASK_DEVICE");
+      const afterExpiry=(await database.pool.query("SELECT workflow_id FROM bookai_agent_workflow_states WHERE conversation_id=$1 AND workflow_type='booking'",[b.conversation.id])).rows[0].workflow_id;
+      assert.notEqual(beforeExpiry,afterExpiry);
+      assert.equal(await count(),1);
+      // A prior unresolved authorized submission requires human review,
+      // rather than allowing a new workflow to risk a duplicate booking.
+      await database.pool.query("UPDATE normalized_turns SET status='failed',bookai_result_json=NULL,failure_code='bookai_attempts_exhausted' WHERE id=$1",[confirmation.turnId]);
+      await send(user,(lastSequence.get(user)||0)+1,event++,draftText);
+      const uncertainMessage=(await repos.messageRepository.listMessagesForConversation(b.conversation.id)).filter(m=>m.direction==="inbound").at(-1);
+      const uncertainTurn=await seedTurn(b.conversation.id,[uncertainMessage]);
+      const blockedCalls=modelCalls;
+      assert.deepEqual(await processor.processReadyTurn(uncertainTurn),{outcome:"blocked"});
+      assert.equal(modelCalls,blockedCalls);
       assert.equal(await count(),1);
       // A separate chat escalates; the operator state changes while its first response is unsent.
       const beforeHuman=modelCalls;
@@ -558,13 +602,23 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
       assert.equal(grant.automationGeneration,"2");
       assert.equal(grant.consentEpoch,"3");
       assert.equal(Number((await database.pool.query("SELECT count(*) FROM bookai_automation_events WHERE conversation_id=$1",[a.conversation.id])).rows[0].count),2);
+      // A reserved prior booking with unknown outcome remains fenced across
+      // consent changes until an operator explicitly acknowledges Core review.
+      await database.pool.query("UPDATE normalized_turns SET status='failed',bookai_booking_authorization_json=$2,failure_code='bookai_attempts_exhausted',completed_at=now() WHERE id=$1",
+        [freshTurn,{workflowId:randomUUID(),reviewVersion:1,consentEpoch:"3",automationGeneration:"2",idempotencyKey:"fixture-booking-authorization",inputDigest:"a".repeat(64),evaluatedAt:new Date().toISOString(),authorizedAt:new Date().toISOString()}]);
+      const uncertainOverview=await request(overview,{cookie:viewer});
+      assert.equal(uncertainOverview.body.conversations.find(c=>c.conversationId===a.conversation.id).requiresBookingReview,true);
       // Release human oversight is not a grant of customer consent.
       const secondPause={...pause,operationId:randomUUID(),expectedGeneration:"2"};
       assert.equal((await request(path,{cookie:operator,method:"POST",body:secondPause})).status,200);
       // A delayed release from the previous human takeover cannot release the new one.
       assert.equal((await request(path,{cookie:operator,method:"POST",body:{...release,operationId:randomUUID()}})).status,409);
       await send(200001,7,6,"/stop");
-      assert.equal((await request(path,{cookie:operator,method:"POST",body:{...release,operationId:randomUUID(),expectedGeneration:"3"}})).status,200);
+      const reviewRelease={...release,operationId:randomUUID(),expectedGeneration:"3"};
+      assert.equal((await request(path,{cookie:operator,method:"POST",body:reviewRelease})).status,409);
+      assert.equal((await request(path,{cookie:operator,method:"POST",body:{...reviewRelease,bookingReviewAcknowledged:true}})).status,200);
+      const finalOverview=await request(overview,{cookie:viewer});
+      assert.equal(finalOverview.body.conversations.find(c=>c.conversationId===a.conversation.id).requiresBookingReview,false);
       assert.equal((await consentRepo.find(a.identity.id)).status,"withdrawn");
       assert.equal(await consentRepo.loadTurnGrant({conversationId:a.conversation.id,normalizedTurnId:freshTurn}),null);
     }finally{
