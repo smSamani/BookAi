@@ -1,0 +1,6 @@
+storage/*.json
+!storage/.gitkeep
+
+# Secrets — never commit
+.env
+.env.local

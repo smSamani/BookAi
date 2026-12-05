@@ -1,0 +1,29 @@
+{
+  "ai": {
+    "provider": "fixture",
+    "geminiModel": "fixture-model",
+    "geminiApiKey": "",
+    "openaiApiKey": ""
+  },
+  "coverage": {
+    "areas": [
+      {
+        "provinceCode": "34",
+        "province": "Fixture Province",
+        "postcodes": ["34000"]
+      }
+    ]
+  },
+  "pricing": {
+    "repairIssues": [
+      {
+        "id": "fixture-screen",
+        "name": "Screen damage",
+        "basePriceTry": 1250,
+        "baseMinutes": 90
+      }
+    ],
+    "customDevices": [],
+    "devicePricing": {}
+  }
+}

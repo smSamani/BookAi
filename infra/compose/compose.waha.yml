@@ -1,0 +1,70 @@
+services:
+  waha:
+    image: devlikeapro/waha:arm-2026.7.2@sha256:16fd5a3b5d6ed9b34af081bef2db5878ee961e951b0429f2c915122dceeaa8fa
+    platform: linux/arm64
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    ports:
+      - "127.0.0.1:${WAHA_HOST_PORT:-3000}:3000"
+    environment:
+      WAHA_API_HOSTNAME: "0.0.0.0"
+      WAHA_API_PORT: "3000"
+      WAHA_API_KEY: "${WAHA_API_KEY:?WAHA_API_KEY is required}"
+      WAHA_HEALTHCHECK_API_KEY: "${WAHA_HEALTHCHECK_API_KEY:?WAHA_HEALTHCHECK_API_KEY is required}"
+      WAHA_API_KEY_EXCLUDE_PATH: ""
+      WAHA_DASHBOARD_ENABLED: "false"
+      WHATSAPP_SWAGGER_ENABLED: "false"
+      WHATSAPP_DEFAULT_ENGINE: "WEBJS"
+      WAHA_WORKER_ID: "${WAHA_WORKER_ID:-ifixnow-waha}"
+      WAHA_PRINT_QR: "${WAHA_PRINT_QR:-false}"
+      WAHA_AUTO_START_DELAY_SECONDS: "${WAHA_AUTO_START_DELAY_SECONDS:-5}"
+      WHATSAPP_RESTART_ALL_SESSIONS: "${WHATSAPP_RESTART_ALL_SESSIONS:-false}"
+      WAHA_LOG_FORMAT: "${WAHA_LOG_FORMAT:-JSON}"
+      WAHA_LOG_LEVEL: "${WAHA_LOG_LEVEL:-info}"
+      WAHA_HTTP_LOG_LEVEL: "${WAHA_HTTP_LOG_LEVEL:-error}"
+      WHATSAPP_HOOK_URL: "${WHATSAPP_HOOK_URL:-}"
+      WHATSAPP_HOOK_EVENTS: "message,session.status"
+      WHATSAPP_HOOK_HMAC_KEY: "${WHATSAPP_HOOK_HMAC_KEY:?WHATSAPP_HOOK_HMAC_KEY is required}"
+      WHATSAPP_HOOK_RETRIES_POLICY: "constant"
+      WHATSAPP_HOOK_RETRIES_DELAY_SECONDS: "2"
+      WHATSAPP_HOOK_RETRIES_ATTEMPTS: "4"
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /run
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 512
+    mem_limit: 2g
+    cpus: 2.0
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    volumes:
+      - waha_sessions:/app/.sessions
+    networks:
+      - waha_private
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          node -e "const http=require('http'); const request=http.get({hostname:'127.0.0.1',
+          port:3000,path:'/health',headers:{'X-Api-Key':process.env.WAHA_HEALTHCHECK_API_KEY}},
+          response=>process.exit(response.statusCode===200?0:1)); request.on('error',()=>process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+volumes:
+  waha_sessions:
+    name: "${WAHA_VOLUME_NAME:-ifixnow-waha-sessions}"
+
+networks:
+  waha_private:
+    name: "${WAHA_NETWORK_NAME:-ifixnow-waha-private}"

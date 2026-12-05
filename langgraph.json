@@ -1,0 +1,6 @@
+{
+  "dependencies": ["."],
+  "graphs": {
+    "ifixnow_foundation": "./agent/src/studio.js:foundationGraph"
+  }
+}

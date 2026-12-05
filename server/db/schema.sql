@@ -1,0 +1,7 @@
+-- NON-AUTHORITATIVE DESIGN POINTER
+--
+-- The implemented PostgreSQL schema is maintained as immutable, versioned SQL
+-- migrations under server/db/migrations/. Run `npm run db:migrate` with an
+-- explicitly configured DATABASE_URL. This file is retained so older links do
+-- not silently become a second schema source; it is not loaded by the app or
+-- migration runner.

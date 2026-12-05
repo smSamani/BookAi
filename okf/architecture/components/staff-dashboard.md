@@ -1,0 +1,173 @@
+---
+type: Module
+title: Staff Dashboard (Admin + Technician)
+description: The unified staff workspace — approvals, repair queue, status control, and admin AI/coverage/pricing settings.
+resource: ../../../src/components/dashboard/
+tags: [architecture, frontend, dashboard, staff]
+status: stable
+generated:
+  by: openai-codex/gpt-5
+  at: 2026-08-03T00:19:23Z
+sources:
+  - id: dashboard-page
+    resource: ../../../src/pages/DashboardPage.tsx
+    title: Tab shell (sidebar desktop / segmented tabs mobile)
+  - id: admin-panel
+    resource: ../../../src/components/dashboard/AdminPanel.tsx
+    title: Admin panel — queue, AI, coverage, pricing sections
+  - id: technician-panel
+    resource: ../../../src/components/dashboard/TechnicianPanel.tsx
+    title: Technician panel — active job queue
+  - id: admin-control-panel
+    resource: ../../../src/components/dashboard/AdminControlPanel.tsx
+    title: AI provider / service coverage map / device pricing settings UI
+  - id: status-control
+    resource: ../../../src/components/dashboard/StatusControl.tsx
+    title: Bidirectional repair-status control shared by both panels
+  - id: booking-timeline
+    resource: ../../../src/components/dashboard/BookingTimeline.tsx
+    title: Status-history activity log display
+  - id: repair-chat
+    resource: ../../../src/components/RepairChat.tsx
+    title: Customer/staff messaging thread on a booking
+  - id: adr-008
+    resource: ../../../docs/architecture/decisions/ADR-008-langsmith-privacy-redaction.md
+    title: Accepted direction for LangSmith observability and redaction
+  - id: adr-009
+    resource: ../../../docs/architecture/decisions/ADR-009-staff-auth-service-identities.md
+    title: Accepted direction for staff auth and service identities
+  - id: contract-006
+    resource: ../../../docs/architecture/contracts/CONTRACT-006-escalation-ticket-state-machine.md
+    title: Accepted conceptual contract for escalation ticket state
+  - id: contract-007
+    resource: ../../../docs/architecture/contracts/CONTRACT-007-health-status.md
+    title: Accepted conceptual contract for health status
+  - id: threat-model
+    resource: ../../../docs/security/threat-model/system-threat-model.md
+    title: P0-T04 system threat model
+  - id: delivery-readiness
+    resource: ../../../docs/delivery/operational-readiness-checklist.md
+    title: Accepted delivery baseline for operational readiness gates
+  - id: shared-contract-runtime
+    resource: ../../../shared/contracts/index.js
+    title: Shared Zod runtime contract exports
+  - id: shared-contract-test
+    resource: ../../../server/tests/contracts.test.js
+    title: Safe shared runtime contract tests
+  - id: staff-auth-context
+    resource: ../../../src/context/StaffAuthContext.tsx
+    title: Frontend staff session and permission context
+  - id: staff-login
+    resource: ../../../src/pages/StaffLoginPage.tsx
+    title: Staff login screen
+  - id: staff-auth-docs
+    resource: ../../../server/security/STAFF_AUTH.md
+    title: Implemented staff authentication and RBAC boundary
+  - id: staff-auth-test
+    resource: ../../../server/tests/staff-auth.test.js
+    title: Focused staff authentication and RBAC tests
+  - id: secret-docs
+    resource: ../../../server/security/SECRETS.md
+    title: Provider-secret settings and redaction boundary
+  - id: secret-test
+    resource: ../../../server/tests/secrets.test.js
+    title: Safe settings metadata and plaintext-secret tests
+  - id: http-security-config
+    resource: ../../../server/config/httpSecurity.js
+    title: Staff-origin, cookie, body, and rate-limit transport policy
+  - id: http-security-docs
+    resource: ../../../server/security/HTTP_SECURITY.md
+    title: HTTP transport security and abuse-control contract
+  - id: http-security-test
+    resource: ../../../server/tests/http-security.test.js
+    title: Focused staff-facing HTTP security tests
+---
+
+## What it is
+
+`DashboardPage` is a single view (`NavigationContext.view === 'dashboard'`) with a `dashboardTab` switch
+between `AdminPanel` and `TechnicianPanel` — replacing what were previously two separate pages. Both
+panels talk to the backend exclusively through `src/api/client.ts`'s staff endpoints
+(`/api/technician/*`, `/api/admin/*`). P3-T01 adds `StaffAuthContext` and `StaffLoginPage`; the dashboard
+loads the PostgreSQL-backed principal, filters tabs by effective permissions, and sends the session cookie
+with each request.
+
+The individual staff identity and server-side RBAC portion of [ADR-009](../../../docs/architecture/decisions/ADR-009-staff-auth-service-identities.md)
+is **Implemented** and **Verified** for the PostgreSQL runtime by P3-T01. P3-T02 adds scoped service
+identities, and P3-T03 adds the application provider-secret injection boundary.
+[ADR-008](../../../docs/architecture/decisions/ADR-008-langsmith-privacy-redaction.md)
+requires future AI Operations trace links and run summaries to respect staff permissions and privacy
+redaction. [CONTRACT-006](../../../docs/architecture/contracts/CONTRACT-006-escalation-ticket-state-machine.md)
+defines future escalation ticket state and [CONTRACT-007](../../../docs/architecture/contracts/CONTRACT-007-health-status.md)
+defines normalized health states for future operations views. No AI Operations dashboard, escalation
+ticket UI, or health dashboard exists yet; AI Operations permissions exist in the registry but no AI
+Operations feature is exposed.
+
+[P0-T04](../../../docs/security/threat-model/system-threat-model.md) documents staff-dashboard risks:
+open staff routes, shared-token leakage, missing attribution/RBAC, overbroad AI Operations access, excessive
+customer data exposure, and unauthorized human takeover. P3-T01 addresses individual sessions, RBAC,
+permission-filtered navigation, authenticated actor attribution, and JSON fail-closed behavior. P3-T02
+addresses service identities; P3-T03 addresses provider-secret injection and redacted diagnostics. MFA and
+broader operational controls remain pending.
+
+P1-T05 adds explicit staff/admin response schemas at the Core API boundary. Staff projections include only
+the internal customer/intake fields currently required by staff views, while provider values are never
+returned; settings expose configured/source/reference metadata only. This is **Implemented** and
+**Verified** by the shared contract and secret-boundary tests. P3-T01 adds the PostgreSQL staff-user/session
+schema, role/permission enforcement, protected route middleware, and frontend login/session state. P3-T02
+and P3-T03 implement service identities and provider-secret handling; AI Operations, escalation queues,
+and other future staff surfaces remain pending.
+
+P3-T04 tightens the transport boundary around these routes. Staff/admin cookie requests receive credentials
+only for approved exact origins; production-like state-changing requests require an approved `Origin` unless
+the explicit safe `Referer` fallback is enabled. Login and administration categories have separate bounded
+limits, request headers/bodies are bounded before parsing, and the client surfaces generic retryable `429`
+responses without exposing limiter keys or internal details. Trusted proxy/HTTPS configuration, deployed
+TLS, distributed counters, and edge enforcement remain operational work.
+
+[P0-T05 operational readiness](../../../docs/delivery/operational-readiness-checklist.md) records future
+staff-facing production gates for individual staff auth, RBAC, AI Operations access, health/readiness,
+monitoring, human takeover, incident ownership, and runbook ownership. Implementation is pending; the
+current dashboard does not include AI Operations, readiness views, or escalation queues.
+
+## AdminPanel
+
+Four sections (local `AdminSection` state, not routed):
+
+| Section | Purpose | Backend calls |
+|---|---|---|
+| Queue (`operations`) | Approve/reject pending bookings, filter by status, expand for detail + chat | `GET /api/admin/overview`, `GET /api/technician/bookings`, `PATCH .../status`, `.../assign` |
+| AI | Configure Gemini/OpenAI provider, model, and safe secret references | `GET /api/admin/settings`, `PATCH /api/admin/settings/ai` |
+| Coverage | Service-area map (province + Istanbul district level), capacity per method | `PATCH /api/admin/settings/coverage` |
+| Pricing | Repair-issue base prices, per-device price overrides, custom devices | `PATCH /api/admin/settings/pricing` |
+
+`AdminControlPanel.tsx` implements the AI/coverage/pricing sections and is the largest single component
+in the repo (~1200 lines) — it owns the Google Maps-based coverage editor
+(see [google-maps.md](../integrations/google-maps.md)) and Istanbul district polygon data from
+[`src/data/istanbulDistrictBoundaries.ts`](/src/data/istanbulDistrictBoundaries.ts).
+
+## TechnicianPanel
+
+A filtered job queue (`active | mine | closed | all`) over `GET /api/technician/bookings`, with per-job
+expand for status change (`StatusControl`), history (`BookingTimeline`), and chat (`RepairChat`).
+
+## Shared building blocks
+
+- **`StatusControl`** — lets staff move a booking forward, backward, or jump to any of the 12 allowed
+  statuses (including `cancelled`), with an optional note. The backend does not enforce forward-only
+  transitions; the frontend intentionally exposes bidirectional control here.
+- **`BookingTimeline`** — renders `statusHistory` newest-first, capped with a "show all" toggle so a
+  booking bounced between statuses many times doesn't flood the panel.
+- **`RepairChat`** — shared by customer tracking and staff panels; posts to `POST
+  /api/bookings/:ref/messages` (customer) or `POST /api/technician/bookings/:ref/messages` (staff,
+  `role: 'technician' | 'admin'`).
+
+## Common mistakes to avoid
+
+- The 12-status lifecycle is defined once, in `WORKFLOW_ORDER` / `BOOKING_STATUS_META` in
+  [`src/api/client.ts`](/src/api/client.ts) — do not hardcode status lists or labels elsewhere; both
+  panels and `StatusControl` import from there.
+- Currency display in the dashboard always converts through `usdTryRate` from `LocaleContext` — don't
+  format backend TRY amounts with a hardcoded rate.
+- `AdminControlPanel`'s pricing/coverage saves are full-section `PATCH`es (send the whole array back), not
+  per-item patches — partial updates will silently drop unmodified entries.
