@@ -2,17 +2,18 @@
 okf_version: "0.2"
 ---
 
-# AtaProject (iFixNow) — Knowledge Bundle
+# BookAi — Knowledge Bundle
 
-AtaProject implements **iFixNow**, a device-repair booking product for the Turkey market. It has two
-independently-owned halves in one repo: a React SPA storefront + staff dashboard (`src/`, "Claude-owned"
-per [README.md](/README.md)), and a plain Node.js HTTP API backend (`server/`) with an explicitly selected
+**BookAi** is a device-repair booking product for the Turkey market. It has two
+independently-owned halves in one repo: a React SPA storefront + staff dashboard (`src/`), and a plain Node.js HTTP API backend (`server/`) with an explicitly selected
 JSON compatibility or PostgreSQL repository runtime. Customers book a repair through a 3-step wizard,
 track it by reference code, and chat with staff; admins and technicians run the pipeline from a unified
 dashboard. See [project/overview.md](project/overview.md) for the full picture.
 
 This bundle is generated documentation (OKF v0.2), not hand-verified. Check each document's `status` and
 `generated` fields before relying on it — see [AGENTS.md](/AGENTS.md) for the full protocol.
+
+The imported plans and technical contracts preserve historical identifiers. For current scope, verified baseline, and milestones, see [PROJECT_PROGRESS.md](../PROJECT_PROGRESS.md). Customer-facing Telegram (separate from operator Telegram) supersedes the legacy WAHA pilot; no live traffic is authorized. The target primary orchestration framework is the official OpenAI Agents SDK; imported LangGraph components remain as documented legacy code until migrated and tested.
 
 ## Knowledge areas
 

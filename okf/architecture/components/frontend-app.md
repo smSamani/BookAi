@@ -6,8 +6,8 @@ resource: ../../../src/
 tags: [architecture, frontend, react]
 status: stable
 generated:
-  by: openai-codex/gpt-5
-  at: 2026-08-03T00:19:23Z
+  by: openai/gpt-6.2
+  at: 2026-12-05T09:05:00Z
 sources:
   - id: app-tsx
     resource: ../../../src/App.tsx
@@ -17,7 +17,7 @@ sources:
     title: History-backed SPA router
   - id: locale-context
     resource: ../../../src/context/LocaleContext.tsx
-    title: EN/TR i18n + USD/TRY currency
+    title: EN/TR i18n and offline currency presentation
   - id: booking-context
     resource: ../../../src/context/BookingContext.tsx
     title: Booking wizard state (see booking-flow.md)
@@ -84,15 +84,12 @@ state to restore the wizard step on browser Back — see
 ## LocaleContext — i18n and currency
 
 - Two languages (`en`, `tr`) via a flat string dictionary (`STRINGS`), persisted to `localStorage`
-  (`ata_language`). Add new UI strings to **both** language blocks in
+  (`bookai_language`). Add new UI strings to **both** language blocks in
   [`LocaleContext.tsx`](/src/context/LocaleContext.tsx) — `t()` falls back to English if a key is missing
   in `tr`, so a missing Turkish string fails silently in TR mode.
-- General UI currency is derived from language (`tr` → `TRY`, otherwise `USD`), not chosen independently.
-  Customer repair estimates display the authoritative currency returned by the Core API instead of
-  converting a client-side preview.
-- Fetches a live USD/TRY rate from `https://open.er-api.com/v6/latest/USD` on mount, with a hardcoded
-  fallback rate (`FALLBACK_USD_TRY`) if the request fails. This is a **client-side, unauthenticated
-  third-party call** — see [conventions/security.md](../../conventions/security.md).
+- UI currency is TRY regardless of language, consistent with authoritative Core API estimates.
+- Legacy staff USD fields use a labeled synthetic offline ratio for development. No exchange-rate refresh
+  or external call is made in the isolated demo.
 
 ## BookingContext
 
@@ -127,3 +124,7 @@ boundaries rather than frontend-owned business logic.
   language entries.
 - Don't bypass `BookingContext`/`NavigationContext` state with local component state for anything that
   needs to survive a step change or browser Back — these contexts are the source of truth.
+
+## BookAi offline demo
+
+Customer prices display the authoritative TRY currency regardless of UI language. The legacy staff USD conversion fields use a clearly labeled synthetic offline ratio; there is no external exchange-rate or webfont request, nor a live contact link. Google Maps remains explicitly credential-gated and must not be configured in the isolated demo.

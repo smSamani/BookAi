@@ -10,9 +10,9 @@ try {
 }
 
 async function closeWithTimeout(server, runtime, signal) {
-  console.log(`ATA backend shutting down (${signal}).`);
+  console.log(`BookAi backend shutting down (${signal}).`);
   const timeout = setTimeout(() => {
-    console.error("ATA backend shutdown timed out.");
+    console.error("BookAi backend shutdown timed out.");
     server.closeAllConnections?.();
     process.exit(1);
   }, 10_000);
@@ -20,7 +20,7 @@ async function closeWithTimeout(server, runtime, signal) {
   try {
     await new Promise((resolve) => server.close(() => resolve()));
     await runtime.close();
-    console.log("ATA backend shutdown complete.");
+    console.log("BookAi backend shutdown complete.");
   } finally {
     clearTimeout(timeout);
   }
@@ -34,7 +34,7 @@ async function main() {
     if (shuttingDown) return;
     shuttingDown = true;
     closeWithTimeout(server, runtime, signal).catch((error) => {
-      console.error(`ATA backend shutdown failed: ${redactRuntimeError(error)}`);
+      console.error(`BookAi backend shutdown failed: ${redactRuntimeError(error)}`);
       process.exitCode = 1;
     });
   };
@@ -42,13 +42,13 @@ async function main() {
   process.once("SIGINT", () => shutdown("SIGINT"));
 
   server.listen(runtime.config.port, runtime.config.host, () => {
-    console.log(`ATA repair backend listening on http://${runtime.config.host}:${runtime.config.port} persistence=${runtime.driver}`);
+    console.log(`BookAi repair backend listening on http://${runtime.config.host}:${runtime.config.port} persistence=${runtime.driver}`);
     const gemini = runtime.config.secretMetadata.providers.gemini;
     console.log(`Gemini voice secret: ${gemini.source}`);
   });
 }
 
 main().catch((error) => {
-  console.error(`ATA backend startup failed: ${redactRuntimeError(error)}`);
+  console.error(`BookAi backend startup failed: ${redactRuntimeError(error)}`);
   process.exitCode = 1;
 });

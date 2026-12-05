@@ -21,7 +21,7 @@ import {
 export const RELEASE_GATE_POLICY_VERSION = "release-gate-policy-v1";
 export const RELEASE_EVIDENCE_MANIFEST_VERSION = "release-evidence-manifest-v1";
 export const RELEASE_GATE_INPUT_VERSION = "release-gate-input-v1";
-export const RELEASE_GATE_REPOSITORY = "github.com/smSamani/Tamirevi";
+export const RELEASE_GATE_REPOSITORY = "github.com/smSamani/BookAi";
 
 export const RELEASE_GATE_PROFILES = Object.freeze([
   "pull_request",
@@ -80,6 +80,7 @@ export const RELEASE_GATE_REASON_CODES = Object.freeze([
   "COMMAND_OUTPUT_BOUNDED",
   "TESTS_PASSED_WITH_EXPECTED_SKIPS",
   "INFRASTRUCTURE_TESTS_SKIPPED",
+  "TEST_SUMMARY_INVALID",
   "LOCKFILE_PRESENT",
   "DATASET_VALIDATED",
   "DATASET_DIGEST_MISMATCH",

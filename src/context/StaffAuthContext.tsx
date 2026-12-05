@@ -40,8 +40,8 @@ export const StaffAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setPrincipal(null);
       setError('Your staff session has expired.');
     };
-    window.addEventListener('ifixnow:staff-unauthorized', onUnauthorized);
-    return () => window.removeEventListener('ifixnow:staff-unauthorized', onUnauthorized);
+    window.addEventListener('bookai:staff-unauthorized', onUnauthorized);
+    return () => window.removeEventListener('bookai:staff-unauthorized', onUnauthorized);
   }, [loadCurrentUser]);
 
   const login = useCallback(async (email: string, password: string) => {

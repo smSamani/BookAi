@@ -283,7 +283,7 @@ describe("P7-T04 Telegram escalation notification contracts", () => {
     assert.equal(ticket.status, "notified");
     assert.equal(escalationService.calls.length, 1);
     assert.equal(calls.length, 1);
-    assert.match(calls[0].text, /New iFixNow escalation/);
+    assert.match(calls[0].text, /New BookAi escalation/);
   });
 
   test("does not resend a completed notification or a P7-T03 reused ticket", async () => {

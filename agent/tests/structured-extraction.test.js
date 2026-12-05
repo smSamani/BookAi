@@ -156,8 +156,8 @@ describe("issue extraction", () => {
 
 describe("contact extraction", () => {
   test("extracts explicitly supplied name, phone, and email", () => {
-    const result = extractStructuredBooking(input("My name is Soroush Samani, my phone is +900000000000 and my email is fixture@example.test."));
-    assert.equal(result.candidates.contact.customerName.value, "Soroush Samani");
+    const result = extractStructuredBooking(input("My name is Fixture Customer, my phone is +900000000000 and my email is fixture@example.test."));
+    assert.equal(result.candidates.contact.customerName.value, "Fixture Customer");
     assert.equal(result.candidates.contact.phone.value, "+900000000000");
     assert.equal(result.candidates.contact.email.value, "fixture@example.test");
   });

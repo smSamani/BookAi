@@ -798,7 +798,7 @@ const PricingPanel: React.FC<{
   settings: AdminSettingsResponse;
   onSettings: (settings: AdminSettingsResponse) => void;
 }> = ({ settings, onSettings }) => {
-  const { t, usdTryRate, rateUpdatedAt, rateError, refreshRate, formatAmount } = useLocale();
+  const { t, usdTryRate, rateUpdatedAt, rateError, formatAmount } = useLocale();
   const [issues] = useState<RepairIssueSetting[]>(settings.pricing.repairIssues);
   const [customDevices, setCustomDevices] = useState<DeviceCatalogItem[]>(settings.pricing.customDevices);
   const [devicePricing, setDevicePricing] = useState<DevicePricingSetting[]>(settings.pricing.devicePricing);
@@ -809,7 +809,6 @@ const PricingPanel: React.FC<{
   const [selectorTouched, setSelectorTouched] = useState(false);
   const [showNewDevice, setShowNewDevice] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [rateBusy, setRateBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [newDevice, setNewDevice] = useState<{
@@ -1001,15 +1000,6 @@ const PricingPanel: React.FC<{
     setNewDevice((prev) => ({ ...prev, model: '', series: device.brand }));
   };
 
-  const handleRefreshRate = async () => {
-    setRateBusy(true);
-    try {
-      await refreshRate();
-    } finally {
-      window.setTimeout(() => setRateBusy(false), 450);
-    }
-  };
-
   const save = async () => {
     setBusy(true);
     setError(null);
@@ -1055,15 +1045,9 @@ const PricingPanel: React.FC<{
             <h3 className="mt-1 font-bold">Select brand, device type, and model</h3>
           </div>
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-            <button
-              type="button"
-              onClick={handleRefreshRate}
-              disabled={rateBusy}
-              className="inline-flex h-10 items-center justify-center gap-2 rounded-md border border-outline-variant bg-surface px-3 text-xs font-semibold text-on-surface-variant transition-all hover:border-primary hover:text-primary-text disabled:opacity-70"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${rateBusy ? 'animate-spin text-primary-text' : ''}`} />
-              <span>1 USD = {formatRate(usdTryRate)}</span>
-            </button>
+            <span className="inline-flex h-10 items-center justify-center rounded-md border border-outline-variant bg-surface px-3 text-xs font-semibold text-on-surface-variant">
+              Demo: 1 USD = {formatRate(usdTryRate)}
+            </span>
             <Button variant="outline" onClick={() => setShowNewDevice((v) => !v)}>
               <Plus className="h-4 w-4" /> {showNewDevice ? t('hideDeviceForm') : t('addNewDevice')}
             </Button>

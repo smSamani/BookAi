@@ -36,7 +36,7 @@ export const StaffLoginPage: React.FC = () => {
         <div className="flex items-center gap-3 mb-7">
           <div className="w-10 h-10 rounded-md bg-primary text-on-primary flex items-center justify-center"><KeyRound className="w-5 h-5" /></div>
           <div>
-            <p className="text-xs uppercase tracking-widest text-on-surface-variant">iFixNow</p>
+            <p className="text-xs uppercase tracking-widest text-on-surface-variant">BookAi</p>
             <h1 className="text-2xl font-display font-bold">{language === 'tr' ? 'Personel girişi' : 'Staff sign in'}</h1>
           </div>
         </div>

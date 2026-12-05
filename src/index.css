@@ -1,8 +1,7 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&family=Space+Mono:ital,wght@0,400;0,700;1,400;1,700&display=swap');
 @import "tailwindcss";
 
 /* ============================================================================
-   iFixNow Design System — "Signal Green"
+   BookAi Design System — "Signal Green"
    Single source of truth for design tokens lives in DESIGN.md.
    Primitive ramps -> Semantic tokens. Components consume SEMANTIC tokens only.
    Primary brand color: Signal green #02A65F + pure black + pure white.

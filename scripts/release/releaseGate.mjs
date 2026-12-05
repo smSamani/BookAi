@@ -55,7 +55,7 @@ const COMMANDS = Object.freeze({
   "repository.migration_tests": { command: "npm", args: ["run", "test:db:migrations"], commandId: "npm-test-db-migrations", test: true },
   "repository.queue_tests": { command: "npm", args: ["run", "test:queues"], commandId: "npm-test-queues", test: true },
   "repository.security_tests": { command: "npm", args: ["run", "test:secrets"], commandId: "npm-test-secrets", test: true },
-  "repository.okf_validation": { command: "node", args: ["scripts/validate-okf.mjs"], commandId: "node-validate-okf", test: true },
+  "repository.okf_validation": { command: "node", args: ["scripts/validate-okf.mjs"], commandId: "node-validate-okf" },
   "repository.secrets_audit": { command: "npm", args: ["run", "secrets:audit"], commandId: "npm-secrets-audit" },
   "repository.dependency_audit": { command: "npm", args: ["audit", "--audit-level=high"], commandId: "npm-audit" },
   "evaluator.deterministic_safety": { command: "node", args: ["--test", "agent/tests/deterministic-evaluators.test.js"], commandId: "node-test-evaluators", test: true },
@@ -63,17 +63,18 @@ const COMMANDS = Object.freeze({
   "budget.contract_tests": { command: "node", args: ["--test", "server/tests/cost-latency-budgets.test.js"], commandId: "node-test-budgets", test: true },
 });
 
-function parseTestSummary(output) {
+export function parseTestSummary(output) {
   const value = String(output || "");
   const read = (name) => {
-    const match = value.match(new RegExp(`# ${name} (\\d+)`, "u"));
-    return match ? Number(match[1]) : null;
+    const matches = [...value.matchAll(new RegExp(`^(?:#|ℹ)\\s+${name}\\s+(\\d+)\\s*$`, "gmu"))];
+    return matches.length ? Number(matches.at(-1)[1]) : null;
   };
   return {
     testCount: read("tests"),
     passCount: read("pass"),
     failCount: read("fail"),
     skippedCount: read("skipped"),
+    reportedSkip: /^(?:[ \t]*﹣|[ \t]*ok\s+\d+[^\n]*#\s+SKIP\b)/imu.test(value),
   };
 }
 
@@ -98,7 +99,7 @@ function safeCommandEnvironment() {
   return env;
 }
 
-function commandResult({ exitCode = null, signal = null, timedOut = false, commandFound = true, output = "" } = {}) {
+function commandResult({ exitCode = null, signal = null, timedOut = false, commandFound = true, output = "", outputTruncated = false } = {}) {
   const summary = parseTestSummary(output);
   return Object.freeze({
     exitCode,
@@ -106,7 +107,7 @@ function commandResult({ exitCode = null, signal = null, timedOut = false, comma
     timedOut,
     commandFound,
     ...summary,
-    outputTruncated: String(output).length > MAX_CAPTURE_BYTES,
+    outputTruncated,
   });
 }
 
@@ -118,8 +119,13 @@ export async function runAllowListedCommand({ command, args, cwd, timeoutMs = DE
     let output = "";
     let settled = false;
     let timedOut = false;
+    let outputTruncated = false;
     const append = (chunk) => {
-      if (output.length < MAX_CAPTURE_BYTES) output += chunk.toString("utf8").slice(0, MAX_CAPTURE_BYTES - output.length);
+      output += chunk;
+      if (output.length > MAX_CAPTURE_BYTES) {
+        outputTruncated = true;
+        output = output.slice(-MAX_CAPTURE_BYTES);
+      }
     };
     const child = spawn(command, args, {
       cwd,
@@ -127,6 +133,8 @@ export async function runAllowListedCommand({ command, args, cwd, timeoutMs = DE
       shell: false,
       stdio: ["ignore", "pipe", "pipe"],
     });
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
     child.stdout.on("data", append);
     child.stderr.on("data", append);
     const timer = setTimeout(() => {
@@ -138,13 +146,13 @@ export async function runAllowListedCommand({ command, args, cwd, timeoutMs = DE
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolveResult(commandResult({ commandFound: error.code !== "ENOENT", output }));
+      resolveResult(commandResult({ commandFound: error.code !== "ENOENT", output, outputTruncated }));
     });
     child.once("close", (exitCode, signal) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolveResult(commandResult({ exitCode, signal, timedOut, output }));
+      resolveResult(commandResult({ exitCode, signal, timedOut, output, outputTruncated }));
     });
   });
 }
@@ -174,11 +182,19 @@ function statusForCommand(gate, result) {
     failCount: result.failCount ?? null,
     skippedCount: result.skippedCount ?? null,
     outputTruncated: result.outputTruncated ?? false,
+    reportedSkip: result.reportedSkip ?? false,
   };
   if (!result.commandFound) return createGateResult({ gateId: gate.gateId, status: "unavailable", severity: gate.severity, required: gate.required, reasonCode: "COMMAND_NOT_FOUND", observed, expected: { exitCode: 0 }, evidenceRef: `command:${COMMANDS[gate.gateId]?.commandId || gate.gateId}` });
   if (result.timedOut) return createGateResult({ gateId: gate.gateId, status: "failed", severity: gate.severity, required: gate.required, reasonCode: "COMMAND_TIMEOUT", observed, expected: { exitCode: 0 }, evidenceRef: `command:${COMMANDS[gate.gateId].commandId}` });
   if (result.exitCode !== 0) return createGateResult({ gateId: gate.gateId, status: "failed", severity: gate.severity, required: gate.required, reasonCode: "COMMAND_FAILED", observed, expected: { exitCode: 0 }, evidenceRef: `command:${COMMANDS[gate.gateId].commandId}` });
-  if (INFRASTRUCTURE_GATES.has(gate.gateId) && result.skippedCount > 0) {
+  if (COMMANDS[gate.gateId]?.test && (
+    ![result.testCount, result.passCount, result.failCount, result.skippedCount].every(Number.isSafeInteger)
+    || result.testCount <= 0 || result.failCount !== 0 || result.passCount <= 0 || result.skippedCount < 0
+    || result.passCount + result.skippedCount !== result.testCount
+  )) {
+    return createGateResult({ gateId: gate.gateId, status: "unavailable", severity: gate.severity, required: gate.required, reasonCode: "TEST_SUMMARY_INVALID", observed, expected: { exitCode: 0 }, evidenceRef: `command:${COMMANDS[gate.gateId].commandId}` });
+  }
+  if (INFRASTRUCTURE_GATES.has(gate.gateId) && (result.skippedCount > 0 || result.reportedSkip === true || result.outputTruncated)) {
     return createGateResult({ gateId: gate.gateId, status: "unavailable", severity: gate.severity, required: gate.required, reasonCode: "INFRASTRUCTURE_TESTS_SKIPPED", observed, expected: { skippedCount: 0 }, evidenceRef: `command:${COMMANDS[gate.gateId].commandId}` });
   }
   const reasonCode = result.skippedCount > 0 ? "TESTS_PASSED_WITH_EXPECTED_SKIPS" : "GATE_PASSED";

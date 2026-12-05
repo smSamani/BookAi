@@ -99,7 +99,7 @@ async function request<T>(path: string, schema: z.ZodType<T> | undefined, init: 
   }
   if (!res.ok) {
     if (res.status === 401 && path !== '/staff/auth/login' && typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('ifixnow:staff-unauthorized'));
+      window.dispatchEvent(new CustomEvent('bookai:staff-unauthorized'));
     }
     const parsedError = errorEnvelopeSchema.safeParse(body);
     if (!parsedError.success) {

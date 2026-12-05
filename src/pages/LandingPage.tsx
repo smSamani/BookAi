@@ -1,15 +1,9 @@
 import React, { useEffect, useRef } from 'react';
-import { Phone, ChevronRight, CheckCircle, Wrench, Smartphone, Calculator, CalendarCheck, PackageSearch, LayoutDashboard } from 'lucide-react';
+import { ChevronRight, CheckCircle, Wrench, Smartphone, Calculator, CalendarCheck, PackageSearch, LayoutDashboard } from 'lucide-react';
 import { XRayPhone } from '../components/XRayPhone';
 import { useNavigation } from '../context/NavigationContext';
 import { useBooking } from '../context/BookingContext';
 import { useLocale, type AppLanguage } from '../context/LocaleContext';
-
-const WhatsAppIcon: React.FC<{ className?: string }> = ({ className }) => (
-  <svg className={className} viewBox="0 0 32 32" aria-hidden="true" fill="currentColor">
-    <path d="M16.03 4C9.42 4 4.05 9.36 4.05 15.96c0 2.1.55 4.15 1.6 5.96L4 28l6.25-1.64a11.9 11.9 0 0 0 5.78 1.47h.01C22.64 27.83 28 22.47 28 15.87 28 9.36 22.63 4 16.03 4Zm0 21.8h-.01a9.9 9.9 0 0 1-5.05-1.38l-.36-.21-3.7.97.99-3.6-.24-.37a9.9 9.9 0 0 1-1.51-5.25c0-5.49 4.47-9.95 9.97-9.95a9.9 9.9 0 0 1 7.04 2.92 9.86 9.86 0 0 1 2.92 6.95c0 5.48-4.47 9.93-10.05 9.93Zm5.46-7.44c-.3-.15-1.77-.87-2.05-.97-.27-.1-.47-.15-.67.15-.2.3-.77.97-.94 1.17-.17.2-.35.22-.65.07-.3-.15-1.26-.46-2.4-1.47a8.98 8.98 0 0 1-1.66-2.06c-.17-.3-.02-.46.13-.61.13-.13.3-.35.45-.52.15-.17.2-.3.3-.5.1-.2.05-.37-.02-.52-.08-.15-.67-1.62-.92-2.21-.24-.58-.49-.5-.67-.51h-.57c-.2 0-.52.07-.8.37-.27.3-1.04 1.02-1.04 2.48s1.07 2.88 1.22 3.08c.15.2 2.1 3.2 5.08 4.49.71.3 1.27.49 1.7.62.72.23 1.37.2 1.89.12.58-.09 1.77-.72 2.02-1.42.25-.7.25-1.29.17-1.42-.07-.13-.27-.2-.57-.35Z" />
-  </svg>
-);
 
 const LandingLanguageToggle: React.FC<{
   language: AppLanguage;
@@ -102,7 +96,7 @@ export const LandingPage: React.FC = () => {
         {/* Top bar: brand + track */}
         <div className="mb-10 flex flex-wrap items-center justify-between gap-3">
           <span className="shrink-0 font-display font-bold text-xl tracking-tight text-on-background">
-            iFix<span className="text-primary-text">Now</span>
+            Book<span className="text-primary-text">Ai</span>
           </span>
           <div className="flex min-w-0 shrink-0 items-center gap-2">
             <LandingLanguageToggle language={language} setLanguage={setLanguage} label={t('languageLabel')} />
@@ -147,25 +141,11 @@ export const LandingPage: React.FC = () => {
                 <ChevronRight className="w-5 h-5" />
               </button>
 
-              {/* Secondary Actions */}
-              <div className="flex gap-3">
-                <a
-                  href="tel:+905531294211"
-                  aria-label="Call +90 553 129 42 11"
-                  title="+90 553 129 42 11"
-                  className="flex-1 h-12 px-4 rounded-md border border-outline-variant text-on-surface font-semibold text-sm hover:border-primary hover:text-primary-text transition-colors flex items-center justify-center gap-2"
-                >
-                  <Phone className="w-4 h-4" />
-                  <span key={`call-${language}`} className="animate-language-text-swap">{t('callNow')}</span>
-                </a>
-                <a
-                  href="https://wa.me/905531294211"
-                  target="_blank" rel="noreferrer"
-                  className="flex-1 h-12 px-4 rounded-md border border-outline-variant text-on-surface font-semibold text-sm hover:border-primary hover:text-primary-text transition-colors flex items-center justify-center gap-2"
-                >
-                  <WhatsAppIcon className="w-5 h-5" />
-                  WhatsApp
-                </a>
+              {/* Demo-safe contact notice: never links to a live customer or operator. */}
+              <div className="flex items-center gap-2 text-sm text-on-surface-variant">
+                <span>{language === 'tr'
+                  ? 'Telegram desteği demo ortamında kapalıdır.'
+                  : 'Telegram support is disabled in this demo.'}</span>
               </div>
             </div>
           </div>

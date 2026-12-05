@@ -6,8 +6,8 @@ resource: ../../../shared/contracts/releaseGate.js
 tags: [architecture, component, ci, release, evaluation, phase-8]
 status: stable
 generated:
-  by: openai-codex/gpt-5
-  at: 2026-08-12T10:37:25Z
+  by: openai/gpt-6.2
+  at: 2026-12-05T09:06:00Z
 sources:
   - id: architecture-doc
     resource: ../../../docs/architecture/release-gate-in-ci.md
@@ -68,7 +68,7 @@ for diagnosis; raw command output is not uploaded.
 ## CI boundary
 
 `.github/workflows/release-gate.yml` uses read-only contents permission, pinned action commits, Node
-22.13.0, lockfile installation, and fourteen-day manifest artifact retention. It does not use
+24.22.3, lockfile installation, and fourteen-day manifest artifact retention. Digest-pinned disposable PostgreSQL and Redis (database 15) services supply actual infrastructure test evidence. Test parsing handles TAP and Node 24 spec summaries, rejects missing/inconsistent counts and skipped infrastructure suites. The release policy is unchanged: required evidence must pass, including the main dependency audit. It does not use
 `pull_request_target`, expose secrets to pull requests, deploy, promote, execute rollback, or add a
 dashboard. The same verifier is available locally through `npm run verify:release`.
 

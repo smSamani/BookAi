@@ -20,7 +20,7 @@ const DEFAULTS = Object.freeze({
 });
 
 export const TELEGRAM_ALLOWED_UPDATES = Object.freeze(["message"]);
-export const TELEGRAM_TEST_MESSAGE = "iFixNow Telegram admin channel connectivity test.";
+export const TELEGRAM_TEST_MESSAGE = "BookAi Telegram admin channel connectivity test.";
 export { TELEGRAM_API_ORIGIN };
 
 export class TelegramConfigurationError extends Error {

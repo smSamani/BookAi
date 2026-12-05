@@ -389,7 +389,7 @@ export const Step2RepairDetails: React.FC = () => {
                   value={bookingData.customerPhone}
                   onChange={(e) => updateField('customerPhone', e.target.value)}
                   className={`w-full bg-surface border px-3 py-3 text-xs font-mono text-on-background placeholder-outline focus:border-primary outline-none transition-all rounded-none ${errors.customerPhone ? 'border-error' : 'border-outline/40'}`}
-                  placeholder="+1 (555) 019-2834"
+                  placeholder="+90 5XX XXX XX XX"
                 />
                 {errors.customerPhone && <span className="text-[9px] text-error font-mono mt-1 block">{errors.customerPhone}</span>}
               </div>

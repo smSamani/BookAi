@@ -175,7 +175,7 @@ const BookingScreen: React.FC = () => {
           <div className="ml-auto flex items-center gap-3">
             <LanguageSwitcher />
             <div className="text-xs font-mono text-on-surface-variant tracking-widest hidden md:block">
-              iFixNow · {t('booking')}
+              BookAi · {t('booking')}
             </div>
           </div>
         </div>

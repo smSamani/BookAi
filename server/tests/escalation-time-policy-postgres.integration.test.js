@@ -183,7 +183,7 @@ describe("P7-T08 PostgreSQL reminder and expiry persistence", {
     const reminderResult = await telegram.process(reminderId);
     assert.equal(reminderResult.outcome, "sent");
     assert.equal(sent.length, 1);
-    assert.match(sent[0], /iFixNow escalation reminder/);
+    assert.match(sent[0], /BookAi escalation reminder/);
     assert.doesNotMatch(sent[0], /customer|phone|email/i);
 
     await policy.sweep();

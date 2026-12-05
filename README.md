@@ -1,44 +1,31 @@
-# React + TypeScript + Vite
+# BookAi
 
-## Backend API Boundary
+A repair-booking storefront, staff dashboard, and governed conversational booking agent. This private repository is an independent development copy. No live credentials, real customer records, real contact links, or customer delivery are needed for development.
 
-Backend work lives in `server/` and does not modify the Claude-owned React UI under `src/`.
+## Local, synthetic-only setup
 
-Run the backend locally:
+Use Node 24, npm and the checked-in lockfile:
 
-```bash
+```sh
+npm ci
 npm run server
+# In a second terminal
+npm run dev
 ```
 
-API contracts, booking payloads, repair statuses, and the planned database schema are documented in `docs/API_CONTRACTS.md`.
+The default API uses local JSON compatibility persistence. Do not use real personal data. PostgreSQL is required for authenticated staff operations and durable agent workflows; provision a disposable database and use the isolated `TEST_DATABASE_URL` per [test database runbook](server/db/TEST_DATABASE.md). Redis is optional for local UI work, required by asynchronous worker integration tests. Do not configure external provider credentials for the demo.
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
-
-Currently, two official plugins are available:
-
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```sh
+npm run build
+npm run lint
+npm run test:agent
+# Only in an isolated clone with no real storage or credentials:
+npm run test:server
+node scripts/validate-okf.mjs
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+The Core API owns booking references, pricing, catalog, authoritative status, and persistence. The React storefront and staff UI live in `src/`; backend logic in `server/`; deterministic agent flows in `agent/`. See [API contracts](docs/API_CONTRACTS.md), [knowledge bundle](okf/index.md), and [verified milestone ledger](PROJECT_PROGRESS.md).
+
+The imported historical planning files document the original WAHA transport. BookAi's target customer channel is the official Telegram Bot API with a dedicated customer bot distinct from the operator escalation bot. Both are disabled until explicitly configured and verified. No production deployment or actual messages are authorized.
+
+The next orchestration milestone uses the official OpenAI Agents SDK, retaining deterministic application-owned workflow and persistence boundaries while replacing the imported LangGraph orchestration incrementally.

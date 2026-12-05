@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Shared instruction entry point for AI coding agents working in **AtaProject** (product name: iFixNow).
+Shared instruction entry point for AI coding agents working in **BookAi**.
 This repo has a structured knowledge base at [`okf/`](okf/index.md) (Open Knowledge Format, v0.2). Use it
 to work faster and with fuller context than scanning the raw tree every time — but never as a substitute
 for reading the actual code you're about to change.

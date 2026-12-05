@@ -2276,8 +2276,8 @@ Detect and mask:
 Example:
 
 ```text
-+447415043722 → [PHONE_ending_3722]
-Sms1618w@gmail.com → [EMAIL]
++15550100000 → [PHONE_ending_0000]
+fixture@example.invalid → [EMAIL]
 ATA-20260716-0994E7 → [TRACKING_REFERENCE]
 ```
 

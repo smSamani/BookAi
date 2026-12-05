@@ -32,7 +32,7 @@ export const ProgressBar: React.FC = () => {
               </button>
             )}
             <span className="font-display font-bold text-xl tracking-tight text-on-background">
-              iFix<span className="text-primary-text">Now</span>
+              Book<span className="text-primary-text">Ai</span>
             </span>
           </div>
 

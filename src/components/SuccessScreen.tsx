@@ -58,7 +58,7 @@ export const SuccessScreen: React.FC = () => {
       : `${formatEstimateAmount(displayEstimate.minPrice)} – ${formatEstimateAmount(displayEstimate.maxPrice)}`;
     const lines = language === 'tr'
       ? [
-          'iFixNow onarım fişi',
+          'BookAi onarım fişi',
           `Referans: ${reference}`,
           `Cihaz: ${device}`,
           `İşlem: ${issues}`,
@@ -67,7 +67,7 @@ export const SuccessScreen: React.FC = () => {
           `Tahmini tutar: ${estimateRange}`,
         ]
       : [
-          'iFixNow repair receipt',
+          'BookAi repair receipt',
           `Reference: ${reference}`,
           `Device: ${device}`,
           `Issue: ${issues}`,
@@ -84,7 +84,7 @@ export const SuccessScreen: React.FC = () => {
     try {
       if (navigator.share) {
         await navigator.share({
-          title: language === 'tr' ? 'iFixNow onarım fişi' : 'iFixNow repair receipt',
+          title: language === 'tr' ? 'BookAi onarım fişi' : 'BookAi repair receipt',
           text: receiptSummary,
         });
       } else {

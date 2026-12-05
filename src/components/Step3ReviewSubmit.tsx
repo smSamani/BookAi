@@ -223,7 +223,7 @@ export const Step3ReviewSubmit: React.FC = () => {
                 value={bookingData.customerPhone}
                 onChange={(e) => updateField('customerPhone', e.target.value)}
                 onBlur={() => handleFieldBlur('customerPhone')}
-                placeholder="+1 (555) 019-2834"
+                placeholder="+90 5XX XXX XX XX"
                 autoComplete="tel"
                 inputMode="tel"
                 className={`w-full bg-background border rounded-none px-4 py-3 font-mono text-sm uppercase text-on-background outline-none transition-all placeholder:text-outline ${
@@ -252,7 +252,7 @@ export const Step3ReviewSubmit: React.FC = () => {
                 value={bookingData.customerEmail}
                 onChange={(e) => updateField('customerEmail', e.target.value)}
                 onBlur={() => handleFieldBlur('customerEmail')}
-                placeholder="USER@DOMAIN.COM"
+                placeholder="customer@example.invalid"
                 autoComplete="email"
                 inputMode="email"
                 className={`w-full bg-background border rounded-none px-4 py-3 font-mono text-sm uppercase text-on-background outline-none transition-all placeholder:text-outline ${

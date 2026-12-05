@@ -73,7 +73,7 @@ function notificationText(ticket, context) {
   const category = ticket.category.replace(/_/g, " ");
   const language = ticket.safeContext?.language || "unknown";
   const text = [
-    "New iFixNow escalation",
+    "New BookAi escalation",
     "",
     `Ticket: ${ticket.ticketId}`,
     `Category: ${category}`,
@@ -89,7 +89,7 @@ function notificationText(ticket, context) {
 function reminderText(ticket, reminderOrdinal) {
   const category = ticket.category.replace(/_/g, " ");
   return [
-    "iFixNow escalation reminder",
+    "BookAi escalation reminder",
     "",
     `Ticket: ${ticket.ticketId}`,
     `Category: ${category}`,

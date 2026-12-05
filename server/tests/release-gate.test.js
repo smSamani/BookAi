@@ -25,6 +25,7 @@ import {
 } from "../../shared/contracts/releaseGate.js";
 import {
   parseReleaseGateArgs,
+  parseTestSummary,
   runReleaseGate,
 } from "../../scripts/release/releaseGate.mjs";
 
@@ -187,6 +188,38 @@ describe("P8-T09 release-gate contracts", () => {
     }
   });
 
+  it("parses complete TAP and Node 24 spec summaries", () => {
+    for (const prefix of ["#", "ℹ"]) {
+      const lines = ["tests 4", "suites 1", "pass 3", "fail 0", "skipped 1"].map((line) => `${prefix} ${line}`).join("\n");
+      assert.deepEqual(parseTestSummary(lines), { testCount: 4, passCount: 3, failCount: 0, skippedCount: 1, reportedSkip: false });
+    }
+    assert.equal(parseTestSummary("Test output without a summary").skippedCount, null);
+    assert.equal(parseTestSummary("ok 1 - optional suite # SKIP fixture missing").reportedSkip, true);
+    assert.equal(parseTestSummary("﹣ optional suite # fixture missing").reportedSkip, true);
+  });
+
+  it("fails closed for missing or inconsistent infrastructure test summaries", async () => {
+    for (const summary of [
+      { testCount: null, passCount: null, failCount: null, skippedCount: null },
+      { testCount: 5, passCount: 4, failCount: 0, skippedCount: 0 },
+      { testCount: 5, passCount: 0, failCount: 0, skippedCount: 5 },
+      { testCount: 5, passCount: 4, failCount: 0, skippedCount: 1 },
+      { testCount: 5, passCount: 5, failCount: 0, skippedCount: 0, reportedSkip: true },
+    ]) {
+      const result = await runReleaseGate({
+        cwd: process.cwd(), profile: "main", currentCommitSha: SHA, declaredCommitSha: SHA, releaseVersion: SHA,
+        commandRunner: async ({ commandId }) => ({
+          ...(await fakeCommandRunner()()),
+          ...(commandId === "npm-test-db-migrations" ? summary : {}),
+        }),
+      });
+      assert.equal(result.exitCode, 2);
+      const gate = result.manifest.gates.find(({ gateId }) => gateId === "repository.migration_tests");
+      assert.equal(gate.status, "unavailable");
+      assert.equal(gate.reasonCode, summary.skippedCount === 1 || summary.reportedSkip ? "INFRASTRUCTURE_TESTS_SKIPPED" : "TEST_SUMMARY_INVALID");
+    }
+  });
+
   it("maps a failing fake command to a bounded safe gate result", async () => {
     const result = await runReleaseGate({
       cwd: process.cwd(),
@@ -203,7 +236,7 @@ describe("P8-T09 release-gate contracts", () => {
         passCount: commandId === "npm-build" ? 0 : 1,
         failCount: commandId === "npm-build" ? 1 : 0,
         skippedCount: 0,
-        outputTruncated: true,
+        outputTruncated: commandId === "npm-build",
       }),
     });
     const buildGate = result.manifest.gates.find((gate) => gate.gateId === "repository.build");

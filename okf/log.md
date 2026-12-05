@@ -1,4 +1,7 @@
-# AtaProject OKF Update Log
+# BookAi OKF Update Log
+
+## 2026-12-05
+- **BookAi import baseline and demo rebrand**: fresh private Cloud clone; remove live contact links, personal example values and third-party font fetch; change visible branding, release repository identity and README. See [PROJECT_PROGRESS.md](../PROJECT_PROGRESS.md) for baseline test evidence, acceptance milestones and Telegram target. Historical runtime contract identifiers remain unchanged. Independent GPT review corrected the live exchange-rate dependency and operator branding; CI seed failure diagnosis led to digest-pinned PostgreSQL/Redis fixtures, updated Node pin, non-forced dependency audit remediation, and fail-closed test summary checks. Agents SDK supersedes LangGraph as target orchestration.
 
 ## 2026-08-12
 - **P8-T09 release gate in CI**: Added `release-gate-policy-v1`, four explicit verification profiles,

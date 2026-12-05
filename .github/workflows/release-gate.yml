@@ -27,7 +27,33 @@ jobs:
     name: Verify release evidence
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    services:
+      redis:
+        image: redis:7.4.2-alpine@sha256:02419de7eddf55aa5bcf49efb74e88fa8d931b4d77c07eff8a6b2144472b6952
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+      postgres:
+        image: postgres:17.5-alpine@sha256:6567bca8d7bc8c82c5922425a0baee57be8402df92bae5eacad5f01ae9544daa
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture_ci_only
+          POSTGRES_DB: bookai_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U fixture -d bookai_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     env:
+      TEST_DATABASE_URL: postgresql://fixture:fixture_ci_only@127.0.0.1:5432/bookai_test
+      DATABASE_SSL: disable
+      TEST_REDIS_URL: redis://127.0.0.1:6379/15
       RELEASE_GATE_PROFILE: ${{ github.event_name == 'pull_request' && 'pull_request' || github.event_name == 'push' && 'main' || inputs.profile }}
       GITHUB_SHA: ${{ github.sha }}
     steps:
@@ -37,7 +63,7 @@ jobs:
       - name: Set up the pinned Node runtime
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22.13.0
+          node-version: 24.22.3
           cache: npm
 
       - name: Install from the lockfile

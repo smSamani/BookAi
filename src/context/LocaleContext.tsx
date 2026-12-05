@@ -1,11 +1,11 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useContext, useMemo, useState } from 'react';
 
 export type AppLanguage = 'en' | 'tr';
 export type CurrencyCode = 'USD' | 'TRY';
 
-const LANGUAGE_KEY = 'ata_language';
-const FALLBACK_USD_TRY = 47.005842;
-const RATE_URL = 'https://open.er-api.com/v6/latest/USD';
+const LANGUAGE_KEY = 'bookai_language';
+// Synthetic, offline demo conversion for administrative legacy USD fields, not a market quote.
+const FALLBACK_USD_TRY = 40;
 
 const STRINGS = {
   en: {
@@ -69,8 +69,8 @@ const STRINGS = {
     maxTry: 'Max TRY',
     minUsd: 'Min USD',
     maxUsd: 'Max USD',
-    liveRate: 'Live USD/TRY rate',
-    rateFallback: 'Using fallback rate',
+    liveRate: 'Offline demo USD/TRY conversion',
+    rateFallback: 'Offline demo conversion only; not a live exchange rate',
     deviceInformation: 'Device Information',
     searchDeviceModel: 'Search your device model...',
     queryingDatabase: 'Querying database...',
@@ -168,8 +168,8 @@ const STRINGS = {
     maxTry: 'Maks TL',
     minUsd: 'Min USD',
     maxUsd: 'Maks USD',
-    liveRate: 'Canlı USD/TRY kuru',
-    rateFallback: 'Yedek kur kullanılıyor',
+    liveRate: 'Çevrimdışı demo USD/TRY kuru',
+    rateFallback: 'Yalnızca demo kuru; canlı döviz kuru değildir',
     deviceInformation: 'Cihaz bilgileri',
     searchDeviceModel: 'Cihaz modelini ara...',
     queryingDatabase: 'Veritabanı sorgulanıyor...',
@@ -217,7 +217,6 @@ interface LocaleContextValue {
   rateUpdatedAt: string | null;
   rateError: string | null;
   setLanguage: (language: AppLanguage) => void;
-  refreshRate: () => Promise<void>;
   t: (key: TranslationKey) => string;
   fromTry: (amountTry: number) => number;
   toTry: (amountUsd: number) => number;
@@ -235,28 +234,9 @@ const getInitialLanguage = (): AppLanguage => {
 
 export const LocaleProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [language, setLanguageState] = useState<AppLanguage>(getInitialLanguage);
-  const [usdTryRate, setUsdTryRate] = useState(FALLBACK_USD_TRY);
-  const [rateUpdatedAt, setRateUpdatedAt] = useState<string | null>(null);
-  const [rateError, setRateError] = useState<string | null>(null);
-
-  const refreshRate = async () => {
-    try {
-      setRateError(null);
-      const res = await fetch(RATE_URL);
-      if (!res.ok) throw new Error(`Rate request failed (${res.status})`);
-      const data = await res.json();
-      const rate = Number(data?.rates?.TRY);
-      if (!Number.isFinite(rate) || rate <= 0) throw new Error('TRY rate is missing.');
-      setUsdTryRate(rate);
-      setRateUpdatedAt(data?.time_last_update_utc ?? new Date().toISOString());
-    } catch (error) {
-      setRateError(error instanceof Error ? error.message : 'Could not load exchange rate.');
-    }
-  };
-
-  useEffect(() => {
-    refreshRate();
-  }, []);
+  const usdTryRate = FALLBACK_USD_TRY;
+  const rateUpdatedAt = null;
+  const rateError = 'offline_demo_rate';
 
   const setLanguage = (next: AppLanguage) => {
     setLanguageState(next);
@@ -264,7 +244,7 @@ export const LocaleProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   const value = useMemo<LocaleContextValue>(() => {
-    const currency: CurrencyCode = language === 'tr' ? 'TRY' : 'USD';
+    const currency: CurrencyCode = 'TRY';
     const formatAmount = (amount: number, inputCurrency: CurrencyCode = currency) => {
       const locale = inputCurrency === 'TRY' ? 'en-US' : language === 'tr' ? 'tr-TR' : 'en-US';
       return new Intl.NumberFormat(locale, {
@@ -282,13 +262,12 @@ export const LocaleProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       rateUpdatedAt,
       rateError,
       setLanguage,
-      refreshRate,
       t: (key) => STRINGS[language][key] ?? STRINGS.en[key],
       fromTry: (amountTry) => amountTry / usdTryRate,
       toTry: (amountUsd) => amountUsd * usdTryRate,
       formatAmount,
       formatFromTry: (amountTry) => (
-        currency === 'TRY' ? formatAmount(amountTry, 'TRY') : formatAmount(amountTry / usdTryRate, 'USD')
+        formatAmount(amountTry, 'TRY')
       ),
     };
   }, [language, rateError, rateUpdatedAt, usdTryRate]);
