@@ -26,6 +26,7 @@ import { createEscalationAnswerDeliveryService } from "../services/escalationAns
 import { createOutboundDeliveryService } from "../services/outboundDeliveryService.js";
 
 const availability = await probeTestDatabase();
+if(process.env.REQUIRE_POSTGRES_TESTS==="true"&&!availability.available)throw new Error("Required BookAi PostgreSQL fixture unavailable.");
 const fixtureSecret = "fixture_customer_" + "x".repeat(32);
 const env = {
   TELEGRAM_CUSTOMER_BOT_ENABLED: "true",
@@ -292,8 +293,24 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
       const uncertainMessage=(await repos.messageRepository.listMessagesForConversation(b.conversation.id)).filter(m=>m.direction==="inbound").at(-1);
       const uncertainTurn=await seedTurn(b.conversation.id,[uncertainMessage]);
       const blockedCalls=modelCalls;
-      assert.deepEqual(await processor.processReadyTurn(uncertainTurn),{outcome:"blocked"});
+      assert.deepEqual(await processor.processReadyTurn(uncertainTurn),{outcome:"completed",route:"escalation_follow_up"});
+      assert.equal((await database.pool.query("SELECT count(*)::int AS count FROM escalation_tickets WHERE conversation_id=$1",[b.conversation.id])).rows[0].count,1);
       assert.equal(modelCalls,blockedCalls);
+      assert.equal(await count(),1);
+      // A repeat in the same grant uses the existing ticket and no booking tool.
+      await send(user,(lastSequence.get(user)||0)+1,event++,"Synthetic follow-up during booking review");
+      const heldAgain=(await repos.messageRepository.listMessagesForConversation(b.conversation.id)).filter(m=>m.direction==="inbound").at(-1);
+      const heldAgainId=await seedTurn(b.conversation.id,[heldAgain]);
+      assert.deepEqual(await processor.processReadyTurn(heldAgainId),{outcome:"completed",route:"escalation_follow_up"});
+      assert.equal((await database.pool.query("SELECT count(*)::int AS count FROM escalation_tickets WHERE conversation_id=$1",[b.conversation.id])).rows[0].count,1);
+      assert.equal(modelCalls,blockedCalls);
+      // Real Core success evidence supports only the exact created outcome.
+      const reviewer=await runtime.services.staffAuth.createUser({email:"fixture-reviewer@example.test",displayName:"Fixture Reviewer",password:"Synthetic Fixture Password 2026!",roleIds:["admin"]});
+      await runtime.services.aiOperations.changeAutomation({conversationId:b.conversation.id,staffUserId:reviewer.id,command:{operationId:randomUUID(),action:"pause",expectedGeneration:"0",expectedStatus:"active"}});
+      const exactReview={operationId:randomUUID(),sourceTurnId:confirmation.turnId,expectedGeneration:"1",outcome:"created"};
+      await assert.rejects(runtime.services.aiOperations.resolveBookingReview({conversationId:b.conversation.id,staffUserId:reviewer.id,command:{...exactReview,outcome:"not_created"}}),/Core evidence/);
+      assert.deepEqual(await runtime.services.aiOperations.resolveBookingReview({conversationId:b.conversation.id,staffUserId:reviewer.id,command:exactReview}),{sourceTurnId:confirmation.turnId,outcome:"created",duplicate:false});
+      assert.equal((await database.pool.query("SELECT booking_reference FROM bookai_booking_review_resolutions WHERE source_turn_id=$1",[confirmation.turnId])).rows[0].booking_reference,reference);
       assert.equal(await count(),1);
       // A separate chat escalates; the operator state changes while its first response is unsent.
       const beforeHuman=modelCalls;
@@ -615,6 +632,7 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
       const viewer=await staff("ai_operations_viewer");
       const operator=await staff("ai_operations_operator");
       const support=await staff("support");
+      const admin=await staff("admin");
       const overview="/api/staff/ai/overview";
       const at=new Date().toISOString();
       const ticket=await runtime.services.escalation.createTicket({conversationId:a.conversation.id,sourceTurnId:a.turnId,
@@ -719,7 +737,22 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
       await send(200001,7,6,"/stop");
       const reviewRelease={...release,operationId:randomUUID(),expectedGeneration:"3"};
       assert.equal((await request(path,{cookie:operator,method:"POST",body:reviewRelease})).status,409);
-      assert.equal((await request(path,{cookie:operator,method:"POST",body:{...reviewRelease,bookingReviewAcknowledged:true}})).status,200);
+      assert.equal((await request(path,{cookie:operator,method:"POST",body:{...reviewRelease,bookingReviewAcknowledged:true}})).status,400);
+      const bookingReviewPath=`/api/staff/ai/conversations/${a.conversation.id}/booking-review`;
+      const resolution={operationId:randomUUID(),sourceTurnId:freshTurn,expectedGeneration:"3",outcome:"not_created"};
+      assert.equal((await request(bookingReviewPath,{cookie:operator,method:"POST",body:resolution})).status,403);
+      assert.equal((await request(bookingReviewPath,{cookie:admin,method:"POST",body:{...resolution,outcome:"created"}})).status,409);
+      // Reference-only records and in-flight Core work remain ambiguous.
+      const evidenceId=randomUUID(),evidenceKey="fixture-booking-authorization",fp="b".repeat(64);
+      await database.pool.query("INSERT INTO booking_idempotency_records(id,idempotency_key,request_fingerprint,status,booking_reference) VALUES($1,$2,$3,'failed','ATA-20260802-ABC123')",[evidenceId,evidenceKey,fp]);
+      assert.equal((await request(bookingReviewPath,{cookie:admin,method:"POST",body:resolution})).status,409);
+      await assert.rejects(database.pool.query("DELETE FROM booking_idempotency_records WHERE id=$1",[evidenceId]),{code:"23514"});
+      await database.pool.query("UPDATE booking_idempotency_records SET status='processing',booking_reference=NULL WHERE id=$1",[evidenceId]);
+      assert.equal((await request(bookingReviewPath,{cookie:admin,method:"POST",body:resolution})).status,409);
+      await database.pool.query("UPDATE booking_idempotency_records SET status='failed' WHERE id=$1",[evidenceId]);
+      assert.equal((await request(bookingReviewPath,{cookie:admin,method:"POST",body:resolution})).status,200);
+      assert.equal((await request(bookingReviewPath,{cookie:admin,method:"POST",body:resolution})).body.duplicate,true);
+      assert.equal((await request(path,{cookie:operator,method:"POST",body:reviewRelease})).status,200);
       const finalOverview=await request(overview,{cookie:viewer});
       assert.equal(finalOverview.body.conversations.find(c=>c.conversationId===a.conversation.id).requiresBookingReview,false);
       assert.ok(finalOverview.body.failures.some(item=>item.kind==="outbox"&&item.recordId===queued&&item.category==="delivery_failure"));

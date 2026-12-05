@@ -23,6 +23,7 @@ function CountCard({ label, items }: { label: string; items: AiOperationalCount[
 export function AiOperationsPanel() {
   const { hasPermission } = useStaffAuth();
   const canOperate = hasPermission('ai_operations.operate');
+  const canReviewBooking = canOperate && hasPermission('booking.staff.read');
   const [overview, setOverview] = useState<AiOperationsOverview | null>(null);
   const [escalations, setEscalations] = useState<EscalationQueueResponse | null>(null);
   const [selectedRun, setSelectedRun] = useState<string | null>(null);
@@ -54,20 +55,26 @@ export function AiOperationsPanel() {
   async function change(conversation: AiOperationsOverview['conversations'][number]) {
     if (!canOperate || busy || !overview?.fixtureEnabled || !['active', 'paused_for_human'].includes(conversation.status)) return;
     const action = conversation.status === 'active' ? 'pause' : 'release';
+    if(action==='release' && conversation.requiresBookingReview){setError('Resolve each reserved booking in Core before release.');return;}
     if (!window.confirm(action === 'pause'
       ? 'Pause automated replies and invalidate queued automation for this conversation?'
-      : conversation.requiresBookingReview
-        ? 'Confirm you have verified the uncertain booking outcome in Core and reviewed it before releasing. No prior booking will be replayed.'
-        : 'Release human takeover? Only new eligible customer messages can start automation. This does not grant consent.')) return;
+      : 'Release human takeover? Only new eligible customer messages can start automation. This does not grant consent.')) return;
     setBusy(conversation.conversationId); setFeedback(null); setError(null);
     try {
       await api.changeAiAutomation(conversation.conversationId, {
-        operationId: crypto.randomUUID(), action, expectedStatus: action === 'pause' ? 'active' : 'paused_for_human', expectedGeneration: conversation.generation, bookingReviewAcknowledged: action === 'release' && conversation.requiresBookingReview,
+        operationId: crypto.randomUUID(), action, expectedStatus: action === 'pause' ? 'active' : 'paused_for_human', expectedGeneration: conversation.generation,
       });
       setFeedback(action === 'pause' ? 'Human takeover is active.' : 'Conversation released; customer consent remains required.');
       await refresh();
     } catch { setError('Automation state was not confirmed. Refresh before trying again.'); }
     finally { setBusy(null); }
+  }
+  async function resolveBookingReview(conversation: AiOperationsOverview['conversations'][number], sourceTurnId:string, outcome:'created'|'not_created') {
+    if(!canReviewBooking||busy||!overview?.fixtureEnabled||conversation.status!=='paused_for_human')return;
+    if(!window.confirm('Confirm you inspected this exact reserved booking in Core. This records only the outcome; it does not release automation or retry a booking.'))return;
+    setBusy(sourceTurnId);setError(null);
+    try{await api.resolveAiBookingReview(conversation.conversationId,{operationId:crypto.randomUUID(),sourceTurnId,expectedGeneration:conversation.generation,outcome});await refresh();}
+    catch{setError('Core evidence did not confirm the selected outcome. Keep automation paused.');}finally{setBusy(null);}
   }
   async function reviewFailure(failure: AiOperationsOverview['failures'][number]) {
     if (!canOperate || busy || !overview?.fixtureEnabled || failure.reviewedAt) return;
@@ -114,7 +121,7 @@ export function AiOperationsPanel() {
           <table className="w-full text-left text-sm"><thead className="text-xs uppercase text-on-surface-variant"><tr><th className="pb-2">Conversation</th><th>Status</th><th>Consent</th><th>Updated</th>{canOperate && <th>Oversight</th>}</tr></thead>
             <tbody>{overview.conversations.map(item => <tr key={item.conversationId} className="border-t border-outline-variant">
               <td className="py-3 pr-3 font-mono" title={item.conversationId}>{short(item.conversationId)}</td>
-              <td className="capitalize pr-3">{human(item.status)}{item.requiresBookingReview && <span className="block text-xs text-error font-semibold">Booking review required</span>}</td><td className="capitalize pr-3">{human(item.consent)}</td><td className="pr-3 whitespace-nowrap text-xs">{time(item.updatedAt)}</td>
+              <td className="capitalize pr-3">{human(item.status)}{item.requiresBookingReview && <span className="block text-xs text-error font-semibold">Booking review required</span>}{canReviewBooking && item.status==='paused_for_human' && overview.fixtureEnabled && item.bookingReviewTurnIds.map(turnId=><div key={turnId} className="mt-1 text-xs"><span className="font-mono" title={turnId}>{short(turnId)}</span> <button disabled={!!busy} onClick={()=>void resolveBookingReview(item,turnId,'created')} className="underline">Created</button> / <button disabled={!!busy} onClick={()=>void resolveBookingReview(item,turnId,'not_created')} className="underline">Not created</button></div>)}</td><td className="capitalize pr-3">{human(item.consent)}</td><td className="pr-3 whitespace-nowrap text-xs">{time(item.updatedAt)}</td>
               {canOperate && <td>{overview.fixtureEnabled && (item.status === 'active' || item.status === 'paused_for_human') && <button
                 className="inline-flex items-center gap-1 border border-outline-variant rounded-md px-2 py-1 disabled:opacity-50"
                 disabled={!!busy} onClick={() => void change(item)}>{item.status === 'active' ? <><Pause className="w-3 h-3" /> Pause</> : <><Play className="w-3 h-3" /> Release</>}</button>}</td>}

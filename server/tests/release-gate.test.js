@@ -233,6 +233,17 @@ describe("P8-T09 release-gate contracts", () => {
     }
   });
 
+  it("rejects unexpected general server skips and requires queue evidence in main",async()=>{
+    const result=await runReleaseGate({cwd:process.cwd(),profile:"main",currentCommitSha:SHA,declaredCommitSha:SHA,releaseVersion:SHA,
+      commandRunner:async({commandId})=>({...await fakeCommandRunner()(),...(commandId==="npm-test"?{testCount:5,passCount:2,failCount:0,skippedCount:3}:{}),
+        ...(commandId==="npm-test-queues"?{testCount:5,passCount:4,failCount:0,skippedCount:1}:{})})});
+    assert.equal(result.exitCode,2);
+    for(const gateId of ["repository.test_suite","repository.queue_tests"]){
+      const gate=result.manifest.gates.find(item=>item.gateId===gateId);
+      assert.equal(gate.required,true);assert.equal(gate.status,"unavailable");
+    }
+  });
+
   it("maps a failing fake command to a bounded safe gate result", async () => {
     const result = await runReleaseGate({
       cwd: process.cwd(),

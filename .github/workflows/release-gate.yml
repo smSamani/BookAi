@@ -53,6 +53,8 @@ jobs:
     env:
       TEST_DATABASE_URL: postgresql://fixture:fixture_ci_only@127.0.0.1:5432/bookai_test
       DATABASE_SSL: disable
+      REQUIRE_POSTGRES_TESTS: "true"
+      REQUIRE_REDIS_TESTS: "true"
       TEST_REDIS_URL: redis://127.0.0.1:6379/15
       RELEASE_GATE_PROFILE: ${{ github.event_name == 'pull_request' && 'pull_request' || github.event_name == 'push' && 'main' || inputs.profile }}
       GITHUB_SHA: ${{ github.sha }}

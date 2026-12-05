@@ -23,7 +23,7 @@ import { createCustomerResponseFlow, createCustomerResponseRequest } from "../..
 import { attachCustomerLanguageMetadata } from "../../agent/src/language/policy.js";
 import { evaluateUnknownAnswerPolicy } from "../../agent/src/policies/unknownAnswerPolicy.js";
 import { createTicketQuestionFingerprint } from "./ticketQuestionFingerprint.js";
-import { hasUnresolvedBookingAuthorization } from "../repositories/postgres/bookAiBookingAuthorization.js";
+import { listUnresolvedBookingAuthorizations } from "../repositories/postgres/bookAiBookingAuthorization.js";
 import { createPostgresTelegramConsentRepository } from "../repositories/postgres/postgresTelegramConsentRepository.js";
 import { withTransaction } from "../db/transaction.js";
 import { assertGeneratedTestSchema } from "../db/testSafety.js";
@@ -253,10 +253,7 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
       // A prior authorization with no positively recorded Core outcome may
       // already have created a booking. Do not permit new automated work in
       // that scope until a human reviews and explicitly releases it.
-      if(await hasUnresolvedBookingAuthorization(lock,turnRow.conversationId,turnId)){
-        await finish(lock,turnId,"failed","booking_resolution_required");
-        return {outcome:"blocked"};
-      }
+      const held=(await listUnresolvedBookingAuthorizations(lock,turnRow.conversationId,turnId))[0];
       const parts = await repositories.normalizedTurnRepository.listParts(turnId);
       let turn = normalizedTurnSchema.parse({ id: turnId, conversationId: turnRow.conversationId,
         processingBatchId: turnRow.processingBatchId, parts: parts.map(p => p.contract),
@@ -271,7 +268,10 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
       turn=attachCustomerLanguageMetadata(turn,policy);
       const states = await readStates(turn.conversationId, grant);
       if (!decision) {
-        const routing = await router.route({ normalizedTurn: turn });
+        const routing = held ? {route:"human_help",classification:intentClassifierResultSchema.parse({
+          intent:"human_help",confidence:1,source:"rule",requiresClarification:false,reasonCodes:["BOOKING_REVIEW_REQUIRED"],
+          classifierVersion:"intent-classifier-v1",policyVersion:"intent-policy-v1",
+        })} : await router.route({ normalizedTurn: turn });
         if (routing.route === "blocked") { await finish(lock, turnId, "failed", "consent_scope_blocked"); return { outcome: "blocked" }; }
         let type = routing.route;
         // Explicit rule-based intent switches and a human-help route win. Otherwise
@@ -290,14 +290,14 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
           if(!saved.rowCount) throw new Error("Route already bound.");
         });
       }
-      const question=parts.map(p=>p.contract?.type==="text"?p.contract.text:"").filter(Boolean).join(" ");
+      const question=held?"Booking outcome requires staff review":parts.map(p=>p.contract?.type==="text"?p.contract.text:"").filter(Boolean).join(" ");
       async function escalateIfNeeded({guidanceOutcome=null,sourceWorkflowId=null}={}){
         const input={conversationId:turn.conversationId,sourceTurnId:turn.id,sourceWorkflowId,
           sourceRunId:null,intentClassification:decision.classification,workflowContext:null,language:policy.locale,
           contentTrust:question?"customer_authored":"none",guidanceOutcome};
         const policyDecision=evaluateUnknownAnswerPolicy(input);
         if(policyDecision.action!=="escalate") return null;
-        const fingerprint=createHash("sha256").update(`${grant.consentEpoch}:${grant.automationGeneration}:${createTicketQuestionFingerprint({question,category:policyDecision.category,language:policy.locale})}`).digest("hex");
+        const fingerprint=createHash("sha256").update(held?`booking-review:${held.id}:${grant.consentEpoch}:${grant.automationGeneration}`:`${grant.consentEpoch}:${grant.automationGeneration}:${createTicketQuestionFingerprint({question,category:policyDecision.category,language:policy.locale})}`).digest("hex");
         return withTransaction(pool,async client=>{
           const current=await createPostgresTelegramConsentRepository({executor:client}).loadTurnGrant({...scope,forUpdate:true});
           if(!sameGrant(current,grant)) throw new Error("Grant changed before ticket creation.");
@@ -307,6 +307,12 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
         });
       }
       let checkpoint=record.bookai_result_json ? resultSchema.parse(record.bookai_result_json) : null;
+      // Never run a previously classified business path against a newly
+      // discovered hold. A held turn can only produce the fixed follow-up.
+      if (held && decision.type!=="human_help") {
+        await finish(lock,turnId,"failed","booking_resolution_required");
+        return {outcome:"blocked"};
+      }
       if (!checkpoint) {
         const type=decision.type;
         // Match the existing booking draft inactivity policy without allowing

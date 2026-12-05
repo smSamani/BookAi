@@ -19,7 +19,7 @@ import { KnowledgeServiceError } from "./services/knowledgeService.js";
 import { AgentToolCoreError } from "./services/agentToolCoreService.js";
 import { runBookAiRouteLab } from "./services/bookAiRouteLab.js";
 import { AiOperationsError } from "./services/aiOperationsService.js";
-import { aiOperationsOverviewSchema, aiAutomationActionSchema, aiAutomationResultSchema, aiRouteLabRequestSchema, aiRouteLabResultSchema, aiFailureReviewActionSchema, aiFailureReviewResultSchema } from "../shared/contracts/aiOperations.js";
+import { aiOperationsOverviewSchema, aiAutomationActionSchema, aiAutomationResultSchema, aiRouteLabRequestSchema, aiRouteLabResultSchema, aiFailureReviewActionSchema, aiFailureReviewResultSchema, aiBookingReviewActionSchema, aiBookingReviewResultSchema } from "../shared/contracts/aiOperations.js";
 import { EscalationQueueInputError } from "./services/escalationQueueService.js";
 import {
   adminOverviewResponseSchema,
@@ -762,6 +762,20 @@ async function route(req, res, runtime) {
       const parsed=aiRouteLabRequestSchema.safeParse(await readJson(req));
       if(!parsed.success) return badRequest(res,"Synthetic route scenario is invalid.",validationMessages(parsed));
       return sendJson(res,200,aiRouteLabResultSchema.parse(await runBookAiRouteLab(parsed.data)));
+    }
+    const bookingReviewMatch=path.match(/^\/api\/staff\/ai\/conversations\/([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\/booking-review$/i);
+    if(req.method==="POST"&&bookingReviewMatch){
+      if(!(await requireStaffPermission(req,res,runtime,"ai_operations.operate")))return;
+      if(!(await requireStaffPermission(req,res,runtime,"booking.staff.read")))return;
+      const parsed=aiBookingReviewActionSchema.safeParse(await readJson(req));
+      if(!parsed.success)return badRequest(res,"Booking review request invalid.",[]);
+      try{
+        return sendJson(res,200,aiBookingReviewResultSchema.parse(await runtime.services.aiOperations.resolveBookingReview({
+          conversationId:bookingReviewMatch[1].toLowerCase(),staffUserId:req.staffPrincipal.id,command:parsed.data})));
+      }catch(error){
+        if(error instanceof AiOperationsError)return sendError(res,error.status,{code:error.code,category:error.status===409?"conflict":error.status===404?"not_found":"dependency",message:error.message,retryable:false});
+        throw error;
+      }
     }
     const automationMatch=path.match(/^\/api\/staff\/ai\/conversations\/([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\/automation$/i);
     if (req.method === "POST" && automationMatch) {

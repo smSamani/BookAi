@@ -1,20 +1,26 @@
-// A durable reserved operation with no positive outcome is unresolved even
-// after customer re-consent. Only a later, explicitly acknowledged staff
-// release is allowed to clear the automation hold.
+// Unresolved reservations survive consent changes, takeover and conversation rollover.
+// A separate, exact audited Core review is required; old blanket release flags
+// are historical evidence only and cannot authorize a new booking.
 export const UNRESOLVED_BOOKING_AUTHORIZATION = `
   submission.status IN ('processing','completed','failed')
   AND submission.bookai_booking_authorization_json IS NOT NULL
   AND COALESCE(submission.bookai_result_json->'directive'->>'action','') NOT IN ('BOOKING_CREATED','BOOKING_ALREADY_CREATED')
   AND NOT EXISTS (
-    SELECT 1 FROM bookai_automation_events event
-    WHERE event.conversation_id=submission.conversation_id
-      AND event.action='release' AND event.booking_review_acknowledged
-      AND event.generation_after > (submission.bookai_booking_authorization_json->>'automationGeneration')::bigint
+    SELECT 1 FROM bookai_booking_review_resolutions resolution
+    WHERE resolution.source_turn_id=submission.id
   )`;
 
+export async function listUnresolvedBookingAuthorizations(executor,conversationId,excludeTurnId=null) {
+  const result=await executor.query(`SELECT submission.id,submission.conversation_id,submission.status,
+    submission.bookai_booking_authorization_json AS authorization
+    FROM normalized_turns submission JOIN conversations source ON source.id=submission.conversation_id
+    JOIN conversations current ON current.channel_identity_id=source.channel_identity_id
+    WHERE current.id=$1 AND ($2::uuid IS NULL OR submission.id<>$2)
+      AND ${UNRESOLVED_BOOKING_AUTHORIZATION}
+    ORDER BY submission.created_at,submission.id LIMIT 100`,[conversationId,excludeTurnId]);
+  return result.rows;
+}
+
 export async function hasUnresolvedBookingAuthorization(executor,conversationId,excludeTurnId=null) {
-  const result=await executor.query(`SELECT 1 FROM normalized_turns submission
-    WHERE submission.conversation_id=$1 AND ($2::uuid IS NULL OR submission.id<>$2)
-      AND ${UNRESOLVED_BOOKING_AUTHORIZATION} LIMIT 1`,[conversationId,excludeTurnId]);
-  return result.rowCount>0;
+  return (await listUnresolvedBookingAuthorizations(executor,conversationId,excludeTurnId)).length>0;
 }

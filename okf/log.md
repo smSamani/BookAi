@@ -1,6 +1,7 @@
 # BookAi OKF Update Log
 
 ## 2026-12-05
+- **M12 Claude review remediation**: exact per-authorization fixture Core review (0033), identity-wide hold, deterministic held-turn escalation, stricter required release fixture evidence; independent GPT regression review.
 - **Documented media (M11)**: bounded private PDF metadata-only mock transport and caption provenance, fixed safe filename, consent v3 with explicit local-byte disclosure and superseded handle revocation. No parse/render/OCR or model PDF bytes. Format matrix and unsupported behavior documented.
 - **Operational admin (M10)**: bounded SDK booking-draft metadata and fixture-only encrypted-data-free failure-review ledger, role-protected exact-revision/operation acknowledgment with no state change or replay (0032). Separate operator ticket remains authoritative.
 - **Fixture retention rehearsal (M9)**: record-class provisional policy, explicit owned-test-schema preview/apply of obsolete SDK checkpoints, conservative hold and evidence filters and metadata audit ledger (0031); no automatic or production deletion.

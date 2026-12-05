@@ -110,6 +110,8 @@ function safeCommandEnvironment() {
     "LANGCHAIN_ENDPOINT",
   ];
   for (const key of forbidden) delete env[key];
+  env.REQUIRE_POSTGRES_TESTS="true";
+  env.REQUIRE_REDIS_TESTS="true";
   return env;
 }
 
@@ -212,6 +214,13 @@ function statusForCommand(gate, result) {
   }
   if (INFRASTRUCTURE_GATES.has(gate.gateId) && (result.skippedCount > 0 || result.reportedSkip === true || result.outputTruncated)) {
     return createGateResult({ gateId: gate.gateId, status: "unavailable", severity: gate.severity, required: gate.required, reasonCode: "INFRASTRUCTURE_TESTS_SKIPPED", observed, expected: { skippedCount: 0 }, evidenceRef: `command:${COMMANDS[gate.gateId].commandId}` });
+  }
+  // The only supported general-server skips are the two separately invoked
+  // disposable service-outage rehearsals. Critical fixture suites fail under
+  // the forced strict environment rather than silently consuming this budget.
+  if ((gate.gateId==="repository.test_suite"&&(result.skippedCount>2||result.outputTruncated))||
+      (gate.gateId==="repository.agent_regression"&&(result.skippedCount>0||result.reportedSkip||result.outputTruncated))) {
+    return createGateResult({gateId:gate.gateId,status:"unavailable",severity:gate.severity,required:gate.required,reasonCode:"INFRASTRUCTURE_TESTS_SKIPPED",observed,expected:{skippedCount:gate.gateId==="repository.test_suite"?2:0},evidenceRef:`command:${COMMANDS[gate.gateId].commandId}`});
   }
   const reasonCode = result.skippedCount > 0 ? "TESTS_PASSED_WITH_EXPECTED_SKIPS" : "GATE_PASSED";
   return createGateResult({ gateId: gate.gateId, status: "passed", severity: gate.severity, required: gate.required, reasonCode, observed, expected: { exitCode: 0 }, evidenceRef: `command:${COMMANDS[gate.gateId].commandId}` });

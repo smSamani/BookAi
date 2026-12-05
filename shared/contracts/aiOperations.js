@@ -17,7 +17,7 @@ export const aiOperationsOverviewSchema = z.strictObject({
   outbox:counts,
   escalations:counts,
   conversations:z.array(z.strictObject({
-    conversationId:z.string().uuid(),status,generation,requiresBookingReview:z.boolean(),consent:z.enum(["pending","granted","withdrawn","unknown","renewal_required"]),
+    conversationId:z.string().uuid(),status,generation,requiresBookingReview:z.boolean(),bookingReviewTurnIds:z.array(z.string().uuid()).max(50),consent:z.enum(["pending","granted","withdrawn","unknown","renewal_required"]),
     updatedAt:isoTimestamp,
   })).max(50),
   drafts:z.array(z.strictObject({conversationId:z.string().uuid(),workflowId:z.string().uuid(),status:z.enum(["collecting","awaiting_clarification","awaiting_confirmation","creating_booking","completed","cancelled","failed"]),scopeMatches:z.boolean(),updatedAt:isoTimestamp,inactivityDeadline:isoTimestamp})).max(50),
@@ -37,9 +37,8 @@ export const aiOperationsOverviewSchema = z.strictObject({
 });
 export const aiAutomationActionSchema=z.strictObject({
   operationId:z.string().uuid(),action:z.enum(["pause","release"]),
-  expectedStatus:z.enum(["active","paused_for_human"]),expectedGeneration:generation,bookingReviewAcknowledged:z.boolean().default(false),
+  expectedStatus:z.enum(["active","paused_for_human"]),expectedGeneration:generation,
 }).superRefine((value,ctx)=>{
-  if(value.action==="pause"&&value.bookingReviewAcknowledged)ctx.addIssue({code:"custom",path:["bookingReviewAcknowledged"],message:"Booking review can only be acknowledged on release."});
   if((value.action==="pause")!==(value.expectedStatus==="active"))ctx.addIssue({code:"custom",path:["expectedStatus"],message:"Invalid expected status for action."});
 });
 export const aiAutomationResultSchema=z.strictObject({
@@ -61,3 +60,6 @@ export const aiFailureReviewActionSchema=z.strictObject({
 export const aiFailureReviewResultSchema=z.strictObject({
   operationId:z.string().uuid(),kind:failureKind,recordId:z.string().uuid(),revision:failureRevision,reviewedAt:isoTimestamp,duplicate:z.boolean(),
 });
+
+export const aiBookingReviewActionSchema=z.strictObject({operationId:z.string().uuid(),sourceTurnId:z.string().uuid(),expectedGeneration:generation,outcome:z.enum(["created","not_created"])});
+export const aiBookingReviewResultSchema=z.strictObject({sourceTurnId:z.string().uuid(),outcome:z.enum(["created","not_created"]),duplicate:z.boolean()});

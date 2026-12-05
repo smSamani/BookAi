@@ -381,7 +381,7 @@ function profileRequired(profile, gateId) {
     "budget.contract_tests",
   ]);
   if (always.has(gateId)) return true;
-  if (gateId === "repository.queue_tests") return ["release_candidate", "production_promotion"].includes(profile);
+  if (gateId === "repository.queue_tests") return true;
   if (gateId === "budget.latency") return ["release_candidate", "production_promotion"].includes(profile);
   if (gateId === "budget.cost") return profile === "production_promotion";
   if (gateId === "staging.smoke" || gateId === "release.rollback_target") return ["release_candidate", "production_promotion"].includes(profile);

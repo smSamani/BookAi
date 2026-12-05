@@ -15,6 +15,8 @@ const namespace = `bookai-test-sdk-fixture-${process.pid}-${randomUUID().slice(0
 const queueEnv = {NODE_ENV:"test",TEST_REDIS_URL:process.env.TEST_REDIS_URL,QUEUE_ENABLED:"true",QUEUE_NAMESPACE:namespace};
 let queueConfig;
 try { queueConfig = getSafeTestQueueConfig({env:queueEnv,namespace}); } catch { /* fixture unavailable */ }
+if(process.env.REQUIRE_POSTGRES_TESTS==="true"&&!availability.available)throw new Error("Required BookAi PostgreSQL fixture unavailable.");
+if(process.env.REQUIRE_REDIS_TESTS==="true"&&!queueConfig)throw new Error("Required BookAi Redis fixture unavailable.");
 const fixtureSecret = "fixture_runtime_" + "x".repeat(32);
 const fixtureUser = 300001;
 const operatorUser=400001,operatorChat=-100400001,operatorSecret="fixture_operator_"+"y".repeat(32);

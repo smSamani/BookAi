@@ -1,5 +1,6 @@
-import { aiOperationsOverviewSchema,aiAutomationActionSchema,aiAutomationResultSchema,aiFailureReviewActionSchema,aiFailureReviewResultSchema } from "../../shared/contracts/aiOperations.js";
-import { UNRESOLVED_BOOKING_AUTHORIZATION,hasUnresolvedBookingAuthorization } from "../repositories/postgres/bookAiBookingAuthorization.js";
+import { createHash } from "node:crypto";
+import { aiOperationsOverviewSchema,aiAutomationActionSchema,aiAutomationResultSchema,aiFailureReviewActionSchema,aiFailureReviewResultSchema,aiBookingReviewActionSchema,aiBookingReviewResultSchema } from "../../shared/contracts/aiOperations.js";
+import { UNRESOLVED_BOOKING_AUTHORIZATION,hasUnresolvedBookingAuthorization,listUnresolvedBookingAuthorizations } from "../repositories/postgres/bookAiBookingAuthorization.js";
 import { TELEGRAM_CONSENT_NOTICE_VERSION } from "../repositories/postgres/postgresTelegramConsentRepository.js";
 import { withTransaction } from "../db/transaction.js";
 
@@ -27,7 +28,8 @@ export function createAiOperationsService({pool,fixtureEnabled=false,workerHealt
         JOIN channel_identities identity ON identity.id=conversation.channel_identity_id AND identity.channel='telegram'
         GROUP BY ticket.status ORDER BY ticket.status`),
       pool.query(`SELECT conversation.id,conversation.status,conversation.updated_at,conversation.automation_generation::text AS generation,COALESCE(CASE WHEN consent.status IN ('pending','granted') AND consent.notice_version<>$1 THEN 'renewal_required' ELSE consent.status END,'unknown') AS consent,
-          EXISTS (SELECT 1 FROM normalized_turns submission WHERE submission.conversation_id=conversation.id AND ${UNRESOLVED_BOOKING_AUTHORIZATION}) AS requires_booking_review
+          EXISTS (SELECT 1 FROM normalized_turns submission JOIN conversations source ON source.id=submission.conversation_id WHERE source.channel_identity_id=conversation.channel_identity_id AND ${UNRESOLVED_BOOKING_AUTHORIZATION}) AS requires_booking_review,
+          ARRAY(SELECT submission.id FROM normalized_turns submission JOIN conversations source ON source.id=submission.conversation_id WHERE source.channel_identity_id=conversation.channel_identity_id AND ${UNRESOLVED_BOOKING_AUTHORIZATION} ORDER BY submission.created_at,submission.id LIMIT 50) AS review_turn_ids
         FROM conversations conversation JOIN channel_identities identity ON identity.id=conversation.channel_identity_id AND identity.channel='telegram'
         LEFT JOIN telegram_customer_consents consent ON consent.identity_id=identity.id
         ORDER BY conversation.updated_at DESC,conversation.id LIMIT 50`,[TELEGRAM_CONSENT_NOTICE_VERSION]),
@@ -56,7 +58,7 @@ export function createAiOperationsService({pool,fixtureEnabled=false,workerHealt
     return aiOperationsOverviewSchema.parse({fixtureEnabled,worker,
       components:[{name:"postgres",status:"healthy"},...components,{name:"telegram_fixture",status:fixtureEnabled?"configured":"disabled"},{name:"sdk_worker",status:worker}],
       turns:countRows(turns),outbox:countRows(outbox),escalations:countRows(escalations),
-      conversations:conversations.rows.map(row=>({conversationId:row.id,status:row.status,generation:row.generation,consent:row.consent,requiresBookingReview:row.requires_booking_review,updatedAt:row.updated_at.toISOString()})),
+      conversations:conversations.rows.map(row=>({conversationId:row.id,status:row.status,generation:row.generation,consent:row.consent,requiresBookingReview:row.requires_booking_review,bookingReviewTurnIds:row.review_turn_ids,updatedAt:row.updated_at.toISOString()})),
       drafts:drafts.rows.map(row=>({conversationId:row.conversation_id,workflowId:row.workflow_id,
         status:row.workflow_status,scopeMatches:row.scope_matches&&row.notice_version===TELEGRAM_CONSENT_NOTICE_VERSION,updatedAt:row.updated_at.toISOString(),inactivityDeadline:row.inactivity_deadline.toISOString()})),
       failures:failures.rows.map(row=>({kind:row.kind,recordId:row.record_id,conversationId:row.conversation_id,category:row.category,state:row.state,updatedAt:row.updated_at.toISOString(),revision:row.revision,reviewedAt:row.reviewed_at?.toISOString()??null})),
@@ -79,13 +81,13 @@ export function createAiOperationsService({pool,fixtureEnabled=false,workerHealt
       const existing=await client.query("SELECT conversation_id,staff_user_id,action,status_after,generation_before::text AS generation_before,generation_after::text AS generation_after,booking_review_acknowledged FROM bookai_automation_events WHERE operation_id=$1",[command.operationId]);
       if(existing.rowCount){
         const prior=existing.rows[0];
-        if(prior.conversation_id!==conversationId||prior.staff_user_id!==staffUserId||prior.action!==command.action||prior.generation_before!==command.expectedGeneration||prior.booking_review_acknowledged!==command.bookingReviewAcknowledged){
+        if(prior.conversation_id!==conversationId||prior.staff_user_id!==staffUserId||prior.action!==command.action||prior.generation_before!==command.expectedGeneration||prior.booking_review_acknowledged){
           throw new AiOperationsError("automation_conflict","The operation is already bound to a different request.",409);
         }
         return aiAutomationResultSchema.parse({conversationId,operationId:command.operationId,status:prior.status_after,generation:prior.generation_after,duplicate:true});
       }
       if(row.status!==command.expectedStatus||row.generation!==command.expectedGeneration)throw new AiOperationsError("automation_conflict","Conversation status changed; refresh the queue.",409);
-      if(command.action==="release"&&await hasUnresolvedBookingAuthorization(client,conversationId)&&!command.bookingReviewAcknowledged){
+      if(command.action==="release"&&await hasUnresolvedBookingAuthorization(client,conversationId)){
         throw new AiOperationsError("booking_review_required","Review the unresolved booking outcome in Core before releasing automation.",409);
       }
       // Release is not consent. A withdrawn customer remains ineligible and may independently opt in again.
@@ -94,8 +96,48 @@ export function createAiOperationsService({pool,fixtureEnabled=false,workerHealt
       const updated=await client.query("UPDATE conversations SET status=$2,updated_at=GREATEST(updated_at,now()) WHERE id=$1 RETURNING automation_generation::text AS generation",[conversationId,next]);
       const generation=updated.rows[0].generation;
       await client.query(`INSERT INTO bookai_automation_events(operation_id,conversation_id,staff_user_id,action,status_before,status_after,generation_before,generation_after,booking_review_acknowledged)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,[command.operationId,conversationId,staffUserId,command.action,row.status,next,row.generation,generation,command.bookingReviewAcknowledged]);
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,[command.operationId,conversationId,staffUserId,command.action,row.status,next,row.generation,generation,false]);
       return aiAutomationResultSchema.parse({conversationId,operationId:command.operationId,status:next,generation,duplicate:false});
+    });
+  }
+  // This fixture rereads the exact Core idempotency evidence. An ambiguous
+  // processing record is not sufficient for a resolution. No new grants or
+  // business writes; the caller must have existing Core booking read rights.
+  async function resolveBookingReview({conversationId,staffUserId,command:raw}={}) {
+    if(!fixtureEnabled)throw new AiOperationsError("fixture_disabled","Review requires the isolated BookAi fixture.",503);
+    const command=aiBookingReviewActionSchema.parse(raw);
+    return withTransaction(pool,async client=>{
+      const locked=await client.query(`SELECT conversation.status,conversation.automation_generation::text AS generation
+        FROM conversations conversation JOIN telegram_customer_consents consent ON consent.identity_id=conversation.channel_identity_id
+        WHERE conversation.id=$1 FOR NO KEY UPDATE OF consent,conversation`,[conversationId]);
+      const row=locked.rows[0];
+      if(!row)throw new AiOperationsError("conversation_not_found","The Telegram conversation was not found.",404);
+      const existing=(await client.query("SELECT * FROM bookai_booking_review_resolutions WHERE operation_id=$1",[command.operationId])).rows[0];
+      if(existing){
+        if(existing.oversight_conversation_id!==conversationId|| existing.source_turn_id!==command.sourceTurnId||existing.staff_user_id!==staffUserId||existing.outcome!==command.outcome||String(existing.oversight_generation)!==command.expectedGeneration)
+          throw new AiOperationsError("booking_review_conflict","The operation is already bound to a different review.",409);
+        return aiBookingReviewResultSchema.parse({sourceTurnId:command.sourceTurnId,outcome:existing.outcome,duplicate:true});
+      }
+      if(row.status!=="paused_for_human"||row.generation!==command.expectedGeneration)
+        throw new AiOperationsError("booking_review_conflict","Pause and refresh the conversation before reviewing.",409);
+      const pending=(await listUnresolvedBookingAuthorizations(client,conversationId)).find(item=>item.id===command.sourceTurnId);
+      if(!pending||pending.status==="processing")throw new AiOperationsError("booking_review_conflict","The exact reserved turn is not ready for review.",409);
+      const key=pending.authorization?.idempotencyKey;
+      if(typeof key!=="string"||!key)throw new AiOperationsError("booking_review_conflict","The authorization lacks valid Core evidence.",409);
+      const core=(await client.query(`SELECT record.status,record.booking_id,record.booking_reference AS recorded_reference,booking.reference AS booking_reference
+        FROM booking_idempotency_records record LEFT JOIN bookings booking ON booking.id=record.booking_id
+        WHERE record.idempotency_key=$1`,[key])).rows[0];
+      const created=core?.status==="completed"&&Boolean(core.booking_id&&core.booking_reference&&core.recorded_reference===core.booking_reference);
+      // In this isolated PostgreSQL fixture the Core booking and its idempotency
+      // record commit atomically. Migration 0033 fences deletion of matching
+      // records; no live migration or external Core absence inference.
+      const notCreated=!core||(core.status==="failed"&&!core.booking_id&&!core.recorded_reference);
+      if(command.outcome==="created"?!created:!notCreated)
+        throw new AiOperationsError("booking_review_conflict","Core evidence does not support that reviewed outcome.",409);
+      const inserted=await client.query(`INSERT INTO bookai_booking_review_resolutions(operation_id,source_turn_id,source_conversation_id,oversight_conversation_id,oversight_generation,staff_user_id,outcome,booking_reference,authorization_digest)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING RETURNING operation_id`,[command.operationId,pending.id,pending.conversation_id,conversationId,command.expectedGeneration,staffUserId,command.outcome,created?core.booking_reference:null,createHash("sha256").update(JSON.stringify(pending.authorization)).digest("hex")]);
+      if(!inserted.rowCount)throw new AiOperationsError("booking_review_conflict","The exact reservation was already reviewed.",409);
+      return aiBookingReviewResultSchema.parse({sourceTurnId:pending.id,outcome:command.outcome,duplicate:false});
     });
   }
   // Review is an audit acknowledgment of one observed failure revision;
@@ -130,5 +172,5 @@ export function createAiOperationsService({pool,fixtureEnabled=false,workerHealt
       throw new AiOperationsError("failure_review_conflict","This revision has already been reviewed; refresh the queue.",409);
     });
   }
-  return Object.freeze({overview,changeAutomation,reviewFailure});
+  return Object.freeze({overview,changeAutomation,reviewFailure,resolveBookingReview});
 }

@@ -20,6 +20,8 @@ const availability=await probeTestDatabase();
 const namespace=`bookai-test-media-${randomUUID().slice(0,12)}`;
 const queueEnv={NODE_ENV:"test",TEST_REDIS_URL:process.env.TEST_REDIS_URL,QUEUE_ENABLED:"true",QUEUE_NAMESPACE:namespace};
 let queueConfig;try{queueConfig=getSafeTestQueueConfig({env:queueEnv,namespace});}catch{/* unavailable */}
+if(process.env.REQUIRE_POSTGRES_TESTS==="true"&&!availability.available)throw new Error("Required BookAi PostgreSQL fixture unavailable.");
+if(process.env.REQUIRE_REDIS_TESTS==="true"&&!queueConfig)throw new Error("Required BookAi Redis fixture unavailable.");
 const secret="fixture_media_"+ "x".repeat(32),chat=310001;
 const voice=Buffer.from("OggS synthetic voice bytes");
 const pdf=Buffer.from("%PDF-1.4\n% SYNTHETIC_PDF_CONTENT_NOT_FOR_MODEL\n%%EOF\n");
