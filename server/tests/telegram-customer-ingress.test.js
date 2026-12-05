@@ -219,6 +219,11 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
         step=await bookingTurn(answers[step.run.directive],false);
       }
       assert.equal(step.run.directive,"SHOW_BOOKING_REVIEW");
+      const draftMetadata=(await database.pool.query("SELECT * FROM bookai_booking_draft_summary WHERE conversation_id=$1",[b.conversation.id])).rows[0];
+      assert.equal(draftMetadata.workflow_status,"awaiting_confirmation");
+      assert.equal(draftMetadata.scope_matches,true);
+      assert.equal(draftMetadata.inactivity_deadline-draftMetadata.updated_at,24*60*60*1000);
+      assert.equal(Object.hasOwn(draftMetadata,"state_json"),false);
       const count=async()=>Number((await database.pool.query("SELECT count(*) FROM bookings")).rows[0].count);
       assert.equal(await count(),0);
       modelIntent="status"; // A model misclassification cannot divert a trusted explicit confirmation.

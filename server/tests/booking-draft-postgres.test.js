@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 import {
@@ -25,9 +26,9 @@ function config() {
   return { schemaVersion: BOOKING_DRAFT_SCHEMA_VERSION, inactivityTtlMs: TTL, maxStateBytes: 262_144 };
 }
 
-async function createConversation(repositories, label) {
+async function createConversation(repositories, label, channel = "whatsapp") {
   const identity = await repositories.channelIdentityRepository.createOrResolveChannelIdentity({
-    channel: "whatsapp",
+    channel,
     externalUserId: `p6-t03-${label}-${randomUUID()}`,
     customerId: null,
     channelMetadata: { fixture: true, task: "p6-t03" },
@@ -64,6 +65,28 @@ describe("P6-T03 PostgreSQL booking draft persistence", { skip: integrationEnabl
 
   after(async () => {
     await database?.cleanup();
+  });
+
+  test("quarantines historical Telegram drafts and fences legacy writes without importing state", async () => {
+    const conversationId = await createConversation(repositories, "telegram-legacy", "telegram");
+    const legacy = createBookingDraftService({ repository: repositories.bookingDraftRepository, clock: () => at(), config: config() });
+    const input = { conversationId, workflowState: stateFor(conversationId), normalizedTurnId: randomUUID(), now: at() };
+    await assert.rejects(legacy.createDraft(input));
+    // Simulate the pre-reconciliation schema in a disposable, isolated test schema.
+    await database.pool.query("DROP TRIGGER bookai_fence_legacy_telegram_draft ON booking_drafts; DROP FUNCTION bookai_fence_legacy_telegram_draft(); DROP VIEW bookai_booking_draft_summary");
+    const original = await legacy.createDraft(input);
+    assert.equal(original.draft.status, "active");
+    const originalPayload=(await database.pool.query("SELECT state_json FROM booking_drafts WHERE id=$1",[original.draft.draftId])).rows[0].state_json;
+    await database.pool.query(await readFile(new URL("../db/migrations/0030_bookai_legacy_draft_reconciliation.sql", import.meta.url), "utf8"));
+    const row = (await database.pool.query("SELECT status,draft_version,state_json FROM booking_drafts WHERE id=$1", [original.draft.draftId])).rows[0];
+    assert.equal(row.status, "expired");
+    assert.equal(row.draft_version, original.draft.draftVersion + 1);
+    assert.deepEqual(row.state_json,originalPayload);
+    assert.equal((await legacy.resumeDraft({conversationId,now:at()})).status,"expired");
+    assert.equal((await database.pool.query("SELECT count(*)::int AS count FROM bookai_booking_draft_summary WHERE conversation_id=$1",[conversationId])).rows[0].count,0);
+    await assert.rejects(legacy.createDraft({...input, normalizedTurnId: randomUUID(), workflowState: stateFor(conversationId)}));
+    await assert.rejects(database.pool.query("UPDATE booking_drafts SET status='active' WHERE id=$1",[original.draft.draftId]), {code:"23514"});
+    await assert.rejects(database.pool.query("DELETE FROM booking_drafts WHERE id=$1",[original.draft.draftId]), {code:"23514"});
   });
 
   test("creates idempotently, reloads after a new service instance, and projects through P6-T01", async () => {

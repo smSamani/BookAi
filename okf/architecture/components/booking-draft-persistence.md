@@ -6,8 +6,8 @@ resource: ../../../server/services/bookingDraftService.js
 tags: [architecture, agent, phase-6, booking, persistence, postgres]
 status: stable
 generated:
-  by: openai-codex/gpt-5
-  at: 2026-08-09T08:17:36Z
+  by: openai-codex/gpt-6.2
+  at: 2026-12-05T10:58:00Z
 sources:
   - id: draft-doc
     resource: ../../../docs/architecture/booking-draft-persistence.md
@@ -69,8 +69,20 @@ sources:
 
 ## Current status
 
-Implemented as a PostgreSQL persistence foundation. It is not wired into global Agent routing or the
-customer-facing booking flow.
+The legacy PostgreSQL draft service remains supported for non-Telegram historical channels only.
+BookAi Telegram uses the official Agents SDK router and its scoped durable workflow state as
+the single authority, not the legacy table or LangGraph checkpoint. Migration 0030 expires
+historical active/paused Telegram drafts in place without importing their unverified state into
+the SDK, and rejects new legacy inserts/updates/deletes for Telegram. Existing completed/cancelled
+records and legacy non-Telegram behavior remain intact. Existing data is not erased.
+
+The metadata-only `bookai_booking_draft_summary` projection provides workflow ID, status,
+scope identifiers, current scope comparison, notice version, last turn and inactivity deadline.
+Scope comparison is not an authorization or resume decision: the processor still validates
+notice, exact source memberships, consent, generation, 24-hour expiry and review delivery
+proof, including the durable Core authorization exception. Any real-data migration requires
+explicit approval and a reviewed mapping; never import historical confirmations or personal
+information automatically.
 
 ## Boundary
 
