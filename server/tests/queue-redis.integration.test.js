@@ -20,7 +20,7 @@ function integrationTest(name, callback) {
   return test(name, { skip: skipReason }, callback);
 }
 
-async function withIntegrationRuntime(callback) {
+async function withIntegrationRuntime(callback, envOverrides = {}) {
   const namespace = `ifixnow-test-${process.pid}-${randomUUID().slice(0, 8)}`;
   const config = getSafeTestQueueConfig({
     env: {
@@ -30,6 +30,7 @@ async function withIntegrationRuntime(callback) {
       QUEUE_DEFAULT_BACKOFF_TYPE: "fixed",
       QUEUE_DEFAULT_BACKOFF_DELAY_MS: "100",
       QUEUE_MAX_BACKOFF_DELAY_MS: "1000",
+      ...envOverrides,
     },
     namespace,
   });
@@ -91,6 +92,23 @@ integrationTest("Redis queue processes a deterministic no-op job", async () => {
     assert.equal(result.id, job.id);
     assert.deepEqual(await queue.getJobCounts("completed"), { completed: 1 });
   });
+});
+
+integrationTest("idle worker receives a fresh job without a blocking command timeout", async () => {
+  await withIntegrationRuntime(async ({ runtime }) => {
+    let processed = 0;
+    const errors = [];
+    const worker = await runtime.createWorker(QUEUE_NAMES.maintenance, async () => { processed++; return { ok: true }; }, { autorun: true });
+    worker.on("error", error => errors.push(error));
+    await worker.waitUntilReady();
+    // Cross the former 5s IORedis command deadline on an idle blocking read.
+    await new Promise(resolve => setTimeout(resolve, 6500));
+    const completed = waitForNextJobEvent(worker, "completed");
+    const job = await runtime.addJob(QUEUE_NAMES.maintenance, "test-idle-wake", { recordType: "test", recordId: "idle-wake" }, { jobId: `idle-${randomUUID()}` });
+    assert.equal((await completed).id, job.id);
+    assert.equal(processed, 1);
+    assert.equal(errors.length, 0, "Idle worker must not time out its blocking read.");
+  }, { QUEUE_COMMAND_TIMEOUT_MS: "5000" });
 });
 
 integrationTest("transient failures retry with the central bounded policy", async () => {

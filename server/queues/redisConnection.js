@@ -55,7 +55,11 @@ function redisOptions(config, role) {
     lazyConnect: true,
     enableReadyCheck: true,
     connectTimeout: config.connectionTimeoutMs,
-    commandTimeout: config.commandTimeoutMs,
+    // BullMQ uses a duplicate worker connection for BZPOPMIN (up to 10s)
+    // and supplies its own 1s watchdog. A shorter IORedis command deadline
+    // can expire while the Redis server still consumes a wake marker,
+    // stranding a waiting job. Keep producer commands strictly bounded.
+    commandTimeout: role === "worker" ? Math.max(config.commandTimeoutMs, 15_000) : config.commandTimeoutMs,
     maxRetriesPerRequest: role === "worker" ? null : config.maxRetriesPerRequest,
     retryStrategy: (attempt) => {
       if (attempt > config.maxReconnectAttempts) return null;

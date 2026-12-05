@@ -48,7 +48,7 @@ commit a local `.env` file.
 | `QUEUE_REDIS_TLS` | Inferred from `rediss://` | Explicit TLS behavior for Redis. Production-like URLs must use TLS. |
 | `QUEUE_NAMESPACE` | `ifixnow-<environment>` | Environment-specific BullMQ key prefix. Custom values must include the environment name. |
 | `QUEUE_CONNECTION_TIMEOUT_MS` | `5000` | Bounded connection timeout. |
-| `QUEUE_COMMAND_TIMEOUT_MS` | `5000` | Bounded Redis command timeout. |
+| `QUEUE_COMMAND_TIMEOUT_MS` | `5000` | Bounded producer/event command timeout. The BullMQ worker connection has a 15s minimum to accommodate its bounded blocking read and watchdog; manager health checks still use the configured timeout. |
 | `QUEUE_SHUTDOWN_TIMEOUT_MS` | `10000` | Graceful worker/queue shutdown window. |
 | `QUEUE_MAX_RECONNECT_ATTEMPTS` | `3` | Bounded Redis reconnect attempts. |
 | `QUEUE_MAX_RETRIES_PER_REQUEST` | `3` | Bounded producer Redis request retries; workers use BullMQ's required null setting. |
