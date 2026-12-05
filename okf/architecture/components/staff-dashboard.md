@@ -195,3 +195,7 @@ M10 introduces a read-only latest 50 booking checkpoint summary (opaque workflow
 Consent v3 notice upgrades mark previous pending/granted versions as renewal required; the draft scope comparison in the staff overview includes the current notice version.
 
 The overview's Telegram fixture indicator is configuration, not live reachability. The escalation queue retains its inherited all-channel read-only projection. Production LangSmith links, full interactive graph explorer, manual dead-letter changes, resolution/reassignment controls and a production staging lab are deferred — no replay controls for real bookings are exposed.
+
+## M13 explicit human takeover reply
+
+Only isolated fixture staff with existing AI operations and repair-chat read permission can view at most 30 sanitized text messages in the exact paused current consent/generation. Sending also requires existing reply permission. No roles are expanded. Explicit operation ID and durable message/Outbox/staff audit in 0034; canonical delivery state in transcript. Dispatcher requires exact audit plus current paused grant for manual marker; no marker fallback, no old automated response release, no send after consent withdrawal or generation changes. Existing operator answer workflow remains separate. Transaction-local bounded 12s lock wait fails closed. No raw provider identifiers, credentials or production activation.

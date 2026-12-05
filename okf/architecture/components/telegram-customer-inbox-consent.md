@@ -50,3 +50,5 @@ This milestone implements a real isolated database/HTTP/mocked delivery path; no
 
 
 M6 optional media handles are created only inside the same current-consent transaction as the inbound message, and never before opt-in. Withdrawal and takeover revoke fetchable media references; terminal jobs clear them as part of the same database transaction. See [Telegram customer transport](telegram-customer-transport.md). No customer media is sent to a live processing service.
+
+M13: explicit fresh private /start can replace a terminal failed notice; the previous exact notice becomes ineligible and a later accepted notice plus later opt-in is still required. A bounded deep-link start payload is discarded, not stored or treated as ordinary customer text. Username suffixes are not interpreted without a verified username. The ingress transaction has a bounded 12s lock wait; timeout rolls back and returns failure rather than acknowledging an unpersisted withdrawal.

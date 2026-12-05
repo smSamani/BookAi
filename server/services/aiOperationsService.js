@@ -1,7 +1,9 @@
-import { createHash } from "node:crypto";
-import { aiOperationsOverviewSchema,aiAutomationActionSchema,aiAutomationResultSchema,aiFailureReviewActionSchema,aiFailureReviewResultSchema,aiBookingReviewActionSchema,aiBookingReviewResultSchema } from "../../shared/contracts/aiOperations.js";
+import { createHash, randomUUID } from "node:crypto";
+import { aiOperationsOverviewSchema,aiAutomationActionSchema,aiAutomationResultSchema,aiFailureReviewActionSchema,aiFailureReviewResultSchema,aiBookingReviewActionSchema,aiBookingReviewResultSchema,aiHumanReplyActionSchema,aiHumanReplyResultSchema,aiHumanMessageViewSchema } from "../../shared/contracts/aiOperations.js";
 import { UNRESOLVED_BOOKING_AUTHORIZATION,hasUnresolvedBookingAuthorization,listUnresolvedBookingAuthorizations } from "../repositories/postgres/bookAiBookingAuthorization.js";
 import { TELEGRAM_CONSENT_NOTICE_VERSION } from "../repositories/postgres/postgresTelegramConsentRepository.js";
+import { createPostgresRepositories } from "../repositories/postgres/index.js";
+import { redactSensitiveText } from "../security/redaction.js";
 import { withTransaction } from "../db/transaction.js";
 
 export class AiOperationsError extends Error {
@@ -73,6 +75,7 @@ export function createAiOperationsService({pool,fixtureEnabled=false,workerHealt
     const command=aiAutomationActionSchema.parse(raw);
     const next=command.action==="pause"?"paused_for_human":"active";
     return withTransaction(pool,async client=>{
+      await client.query("SET LOCAL lock_timeout='12s'");
       const locked=await client.query(`SELECT conversation.status,conversation.automation_generation::text AS generation
         FROM conversations conversation JOIN telegram_customer_consents consent ON consent.identity_id=conversation.channel_identity_id
         WHERE conversation.id=$1 FOR NO KEY UPDATE OF consent,conversation`,[conversationId]);
@@ -107,6 +110,7 @@ export function createAiOperationsService({pool,fixtureEnabled=false,workerHealt
     if(!fixtureEnabled)throw new AiOperationsError("fixture_disabled","Review requires the isolated BookAi fixture.",503);
     const command=aiBookingReviewActionSchema.parse(raw);
     return withTransaction(pool,async client=>{
+      await client.query("SET LOCAL lock_timeout='12s'");
       const locked=await client.query(`SELECT conversation.status,conversation.automation_generation::text AS generation
         FROM conversations conversation JOIN telegram_customer_consents consent ON consent.identity_id=conversation.channel_identity_id
         WHERE conversation.id=$1 FOR NO KEY UPDATE OF consent,conversation`,[conversationId]);
@@ -154,6 +158,7 @@ export function createAiOperationsService({pool,fixtureEnabled=false,workerHealt
         revision:prior.revision,reviewedAt:prior.reviewed_at.toISOString(),duplicate});
     }
     return withTransaction(pool,async client=>{
+      await client.query("SET LOCAL lock_timeout='12s'");
       // Table name is selected exclusively from the strict fixed enum.
       const locked=await client.query(`SELECT source.id FROM ${sourceTable} source WHERE source.id=$1
         AND EXISTS (SELECT 1 FROM bookai_operation_failures failure WHERE failure.kind=$2 AND failure.record_id=source.id)
@@ -172,5 +177,54 @@ export function createAiOperationsService({pool,fixtureEnabled=false,workerHealt
       throw new AiOperationsError("failure_review_conflict","This revision has already been reviewed; refresh the queue.",409);
     });
   }
-  return Object.freeze({overview,changeAutomation,reviewFailure,resolveBookingReview});
+  async function humanScope(client,conversationId){
+    const row=(await client.query(`SELECT c.channel_identity_id AS identity_id,c.automation_generation::text AS generation,consent.last_command_sequence::text AS epoch
+      FROM conversations c JOIN channel_identities identity ON identity.id=c.channel_identity_id AND identity.channel='telegram'
+      JOIN telegram_customer_consents consent ON consent.identity_id=identity.id
+      WHERE c.id=$1 AND c.status='paused_for_human' AND consent.status='granted' AND consent.notice_version=$2
+      FOR NO KEY UPDATE OF consent,c`,[conversationId,TELEGRAM_CONSENT_NOTICE_VERSION])).rows[0];
+    if(!row)throw new AiOperationsError("human_scope_unavailable","Current consent and human takeover are required.",409);
+    return row;
+  }
+  async function readHumanMessages({conversationId}={}){
+    if(!fixtureEnabled)throw new AiOperationsError("fixture_disabled","Human replies require isolated fixture mode.",503);
+    return withTransaction(pool,async client=>{
+      await client.query("SET LOCAL lock_timeout='12s'");
+      const row=await humanScope(client,conversationId);
+      const messages=(await client.query(`SELECT m.id,m.direction,m.sanitized_text,m.created_at,CASE WHEN m.direction='inbound' THEN 'received' ELSE outbox.status END AS delivery_state
+        FROM messages m LEFT JOIN bookai_human_replies reply ON reply.message_id=m.id AND reply.conversation_id=m.conversation_id
+        LEFT JOIN outbox_messages outbox ON outbox.id=reply.outbox_id AND outbox.message_id=m.id WHERE m.conversation_id=$1 AND m.channel='telegram' AND m.content_type='text'
+        AND m.metadata_json->>'consentEpoch'=$2 AND m.metadata_json->>'automationGeneration'=$3
+        AND ((m.direction='inbound' AND m.sender_type='customer') OR EXISTS(SELECT 1 FROM bookai_human_replies reply WHERE reply.message_id=m.id AND reply.conversation_id=m.conversation_id))
+        ORDER BY m.created_at DESC,m.id DESC LIMIT 30`,[conversationId,row.epoch,row.generation])).rows.reverse();
+      return aiHumanMessageViewSchema.parse({generation:row.generation,consentEpoch:row.epoch,messages:messages.map(m=>({id:m.id,direction:m.direction,text:redactSensitiveText(m.sanitized_text||"").slice(0,4096),deliveryState:m.delivery_state??"unknown",createdAt:m.created_at.toISOString()}))});
+    });
+  }
+  async function queueHumanReply({conversationId,staffUserId,command:raw}={}){
+    if(!fixtureEnabled)throw new AiOperationsError("fixture_disabled","Human replies require isolated fixture mode.",503);
+    const command=aiHumanReplyActionSchema.parse(raw),text=redactSensitiveText(command.text);
+    const digest=createHash("sha256").update(text).digest("hex");
+    return withTransaction(pool,async client=>{
+      await client.query("SET LOCAL lock_timeout='12s'");
+      const row=await humanScope(client,conversationId);
+      const prior=(await client.query("SELECT * FROM bookai_human_replies WHERE operation_id=$1",[command.operationId])).rows[0];
+      if(prior){
+        if(prior.conversation_id!==conversationId||prior.staff_user_id!==staffUserId||prior.text_digest!==digest||prior.consent_epoch!==command.expectedConsentEpoch||prior.automation_generation!==command.expectedGeneration)
+          throw new AiOperationsError("human_reply_conflict","Operation already bound to a different reply.",409);
+        return aiHumanReplyResultSchema.parse({outboxId:prior.outbox_id,duplicate:true});
+      }
+      if(row.epoch!==command.expectedConsentEpoch||row.generation!==command.expectedGeneration)
+        throw new AiOperationsError("human_reply_conflict","Consent or takeover changed; refresh.",409);
+      const repos=createPostgresRepositories({client}),at=new Date().toISOString();
+      const message=await repos.messageRepository.createMessage({conversationId,channel:"telegram",direction:"outbound",contentType:"text",senderType:"staff",
+        recipientChannelIdentityId:row.identity_id,body:text,sanitizedText:text,metadata:{control:"human_reply",consentEpoch:row.epoch,automationGeneration:row.generation},status:"queued",createdAt:at,updatedAt:at});
+      const outbox=await repos.outboxRepository.createOutboxMessage({id:randomUUID(),conversationId,channel:"telegram",messageId:message.id,
+        recipientIdentityId:row.identity_id,content:{type:"text",text},idempotencyKey:`bookai-human-reply:${command.operationId}`,createdAt:at,updatedAt:at});
+      if(!outbox.created)throw new AiOperationsError("human_reply_conflict","Reply operation already exists.",409);
+      await client.query(`INSERT INTO bookai_human_replies(operation_id,conversation_id,message_id,outbox_id,staff_user_id,consent_epoch,automation_generation,text_digest)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,[command.operationId,conversationId,message.id,outbox.outbox.id,staffUserId,row.epoch,row.generation,digest]);
+      return aiHumanReplyResultSchema.parse({outboxId:outbox.outbox.id,duplicate:false});
+    });
+  }
+  return Object.freeze({overview,changeAutomation,reviewFailure,resolveBookingReview,readHumanMessages,queueHumanReply});
 }

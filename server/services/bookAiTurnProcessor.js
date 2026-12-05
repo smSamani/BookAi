@@ -85,7 +85,7 @@ const HARD_POLICY = new Set(["SECURITY_BOUNDARY", "PROMPT_INJECTION", "CONTENT_U
  * deterministic application functions execute authority-bearing workflows. */
 export function createBookAiTurnProcessor({ pool, repositories, model, modelName, gateway, knowledgeGateway,
   customerResponseOutbox, conversationLanguage, ticketDeduplication, escalation, approvedGuidanceResolver,
-  clock = () => new Date() } = {}) {
+  clock = () => new Date(), logger } = {}) {
   if (!pool?.connect || !repositories?.normalizedTurnRepository || !gateway?.invoke || !model
     || !knowledgeGateway?.getApprovedGuidance || !customerResponseOutbox?.enqueue
     || !conversationLanguage?.resolveForTurn || !ticketDeduplication?.process || !escalation?.getTicket) {
@@ -220,7 +220,7 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
     const turnRow = await repositories.normalizedTurnRepository.findById(turnId);
     if (!turnRow || !["ready","processing"].includes(turnRow.status)) return { outcome: "noop" };
     const lock = await pool.connect();
-    let locked = false;
+    let locked = false, phase="claim";
     try {
       await verifyFixtureSchema(lock);
       const claimed = await lock.query("SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS locked", [`bookai-agent:${turnRow.conversationId}`]);
@@ -247,6 +247,7 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
         );
         return { outcome: exhausted.rowCount ? "failed" : "deferred" };
       }
+      phase="eligibility";
       const scope = { conversationId: turnRow.conversationId, normalizedTurnId: turnId };
       const grant = await grants.loadTurnGrant(scope);
       if (!grant) { await finish(lock, turnId, "failed", "consent_scope_blocked"); return { outcome: "blocked" }; }
@@ -254,6 +255,7 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
       // already have created a booking. Do not permit new automated work in
       // that scope until a human reviews and explicitly releases it.
       const held=(await listUnresolvedBookingAuthorizations(lock,turnRow.conversationId,turnId))[0];
+      phase="routing";
       const parts = await repositories.normalizedTurnRepository.listParts(turnId);
       let turn = normalizedTurnSchema.parse({ id: turnId, conversationId: turnRow.conversationId,
         processingBatchId: turnRow.processingBatchId, parts: parts.map(p => p.contract),
@@ -306,6 +308,7 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
           return result.ticket;
         });
       }
+      phase="workflow";
       let checkpoint=record.bookai_result_json ? resultSchema.parse(record.bookai_result_json) : null;
       // Never run a previously classified business path against a newly
       // discovered hold. A held turn can only produce the fixed follow-up.
@@ -376,6 +379,7 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
           if(checkpoint.type==="no_response"){await finish(lock,turnId,"completed");return {outcome:"no_automated_response"};}
         }
       }
+      phase="response";
       const {type,workflowId,workflowVersion,directive}=checkpoint;
       const response = createCustomerResponseFlow({ config: { enabled: true }, enqueue: customerResponseOutbox.enqueue, approvedGuidanceResolver,
         getCurrentWorkflowVersion: async ({ workflowType, workflowId: requestedId }) => {
@@ -389,6 +393,7 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
       await finish(lock, turnId, "completed");
       return { outcome: "completed", route: type };
     } catch {
+      try { logger?.warn?.("bookai_turn_deferred",{phase}); } catch { /* logging never changes outcome */ }
       // Keep a claimed turn recoverable: repeat processing has stable Core and Outbox idempotency.
       return { outcome: "deferred" };
     } finally {

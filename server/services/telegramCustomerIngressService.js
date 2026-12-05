@@ -53,6 +53,8 @@ export function createTelegramCustomerIngressService({ pool, adapter, recipientT
     const payloadHash = createHash("sha256").update(rawBody).digest("hex");
     const at = timestamp(clock);
     const result = await withTransaction(pool, async (client) => {
+      // A lock timeout rolls the webhook transaction back; it must be retried, not acknowledged.
+      await client.query("SET LOCAL lock_timeout='12s'");
       const repos = createPostgresRepositories({ client });
       const consentRepo = createPostgresTelegramConsentRepository({ executor: client });
       const event = await repos.inboundEventRepository.createInboundEvent({
@@ -93,7 +95,10 @@ export function createTelegramCustomerIngressService({ pool, adapter, recipientT
       const { conversation } = await repos.conversationRepository.findOrCreateActiveConversation({
         customerId: identity.customerId, channelIdentityId: identity.id, createdAt: at, updatedAt: at,
       });
-      if ((!consent || consent.status === "withdrawn" && command === "start" || consent.noticeVersion !== TELEGRAM_CONSENT_NOTICE_VERSION)
+      const priorNotice=consent?.status==="pending"&&command==="start"&&consent.noticeOutboxId
+        ? await repos.outboxRepository.findOutboxMessageById(consent.noticeOutboxId):null;
+      const restartFailedNotice=priorNotice&&priorNotice.recipientIdentityId===identity.id&&priorNotice.channel===CHANNEL&&["failed","dead_letter"].includes(priorNotice.status);
+      if ((!consent || consent.status === "withdrawn" && command === "start" || consent.noticeVersion !== TELEGRAM_CONSENT_NOTICE_VERSION || restartFailedNotice)
         && conversation.status === "active") {
         const noticeOutboxId = await queueNotice(repos, { conversationId: conversation.id, identityId: identity.id, eventId, at });
         consent = await consentRepo.record({ identityId: identity.id, status: "pending", noticeOutboxId,

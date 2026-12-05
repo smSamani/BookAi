@@ -552,18 +552,24 @@ export function createPostgresOutboxRepository({ executor, pool, client } = {}) 
         assertActiveLease(current, token, started);
         if (current.send_phase !== "claimed") throw repositoryConflict("Outbox submission can start only from the claimed phase.");
         if (current.channel === "telegram") {
+          await queryExecutor.query("SET LOCAL lock_timeout='12s'");
           const eligibility = await queryExecutor.query(
             `SELECT consent.status AS consent_status, consent.notice_version, consent.notice_outbox_id, consent.last_command_sequence,
-                    conversation.status AS conversation_status, conversation.automation_generation::text AS automation_generation, message.sender_type, message.metadata_json
+                    conversation.status AS conversation_status, conversation.automation_generation::text AS automation_generation, message.sender_type, message.metadata_json,
+                    EXISTS(SELECT 1 FROM bookai_human_replies reply WHERE reply.outbox_id=$4 AND reply.conversation_id=conversation.id
+                      AND reply.message_id=message.id AND reply.consent_epoch=consent.last_command_sequence::text AND reply.automation_generation=conversation.automation_generation::text) AS manual_reply
               FROM telegram_customer_consents consent
               JOIN conversations conversation ON conversation.channel_identity_id = consent.identity_id
               JOIN messages message ON message.conversation_id = conversation.id AND message.id = $3
               WHERE consent.identity_id = $1 AND conversation.id = $2
-              FOR UPDATE OF consent, conversation`, [current.recipient_identity_id, current.conversation_id, current.message_id],
+              FOR UPDATE OF consent, conversation`, [current.recipient_identity_id, current.conversation_id, current.message_id,current.id],
           );
           const row = eligibility.rows[0];
           const notice = row?.sender_type === "system" && row?.metadata_json?.control === "consent_notice";
-          const authorized = row?.conversation_status === "active" && row?.notice_version === TELEGRAM_CONSENT_NOTICE_VERSION
+          const humanControl=row?.metadata_json?.control==="human_reply";
+          const manual = row?.sender_type==="staff"&&humanControl&&row.manual_reply;
+          const allowedStatus=humanControl?manual&&row.conversation_status==="paused_for_human":row?.conversation_status==="active";
+          const authorized = allowedStatus && row?.notice_version === TELEGRAM_CONSENT_NOTICE_VERSION
             && (notice ? row.consent_status === "pending" && row.notice_outbox_id === current.id : row.consent_status === "granted" && row.metadata_json?.consentEpoch === String(row.last_command_sequence)
               && (row.metadata_json?.automationGeneration ?? "0") === row.automation_generation);
           if (!authorized) throw repositoryConflict("Telegram customer delivery is not authorized.", {

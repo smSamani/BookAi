@@ -113,7 +113,7 @@ export function createTelegramCustomerAdapter({ config = resolveTelegramCustomer
       fail("invalid_input", "Telegram timestamp is invalid.", 422);
     }
     const text = media ? message.caption || "" : message.text;
-    const command = media ? "media" : text.trim() === "/start" ? "start" : text.trim() === "/consent" ? "consent" : text.trim() === "/stop" ? "stop" : "text";
+    const command = media ? "media" : /^\/start(?: [A-Za-z0-9_-]{1,64})?$/.test(text.trim()) ? "start" : text.trim() === "/consent" ? "consent" : text.trim() === "/stop" ? "stop" : "text";
     // Bot + private chat + message ID scope avoids provider chat-local collisions.
     const result = {
       ignored: false, eventId, botScope,
@@ -122,7 +122,7 @@ export function createTelegramCustomerAdapter({ config = resolveTelegramCustomer
       recipientTarget: chatId,
       messageSequence: Number(messageId),
       occurredAt: new Date(message.date * 1000).toISOString(),
-      command, text, ...(media?{media:Object.freeze(media)}:{}),
+      command, text:command==="start"?"/start":text, ...(media?{media:Object.freeze(media)}:{}),
     };
     if (object(message.reply_to_message) && object(message.reply_to_message.chat)
       && message.reply_to_message.chat.type === "private" && message.reply_to_message.chat.id === message.chat.id) {

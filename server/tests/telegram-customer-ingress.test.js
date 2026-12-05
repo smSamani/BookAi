@@ -479,6 +479,21 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
     assert.ok(!messages.some(m => m.body.includes("pre-consent")));
   });
 
+  it("recovers a terminal failed notice only via explicit fresh start and ignores deep-link payload",async()=>{
+    await send(200001,1,1,"/start");
+    const before=await noticeFor(200001);
+    await database.pool.query("UPDATE outbox_messages SET status='dead_letter' WHERE id=$1",[before.consent.noticeOutboxId]);
+    await send(200001,2,2,"/start synthetic_campaign");
+    const after=await noticeFor(200001);
+    assert.notEqual(after.consent.noticeOutboxId,before.consent.noticeOutboxId);
+    assert.equal(after.consent.status,"pending");
+    const messageRows=await repos.messageRepository.listMessagesForConversation(after.conversation.id);
+    assert.doesNotMatch(JSON.stringify(messageRows),/synthetic_campaign/);
+    await dispatcher.process(after.consent.noticeOutboxId);
+    await send(200001,(lastSequence.get(200001)||0)+1,3,"/consent");
+    assert.equal((await consentRepo.find(after.identity.id)).status,"granted");
+  });
+
   it("isolates two direct chats and blocks stale consent, withdrawal, and human-paused sends", async () => {
     await Promise.all([send(200001, 1, 1, "/start"), send(200002, 1, 2, "/start")]);
     const [a,b] = await Promise.all([noticeFor(200001), noticeFor(200002)]);
@@ -709,14 +724,36 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
       await send(200001,5,4,"Synthetic paused customer message");
       const pausedMessage=(await repos.messageRepository.listMessagesForConversation(a.conversation.id)).find(m=>m.body==="Synthetic paused customer message");
       const pausedTurn=await seedTurn(a.conversation.id,[pausedMessage]);
+      const humanPath=`/api/staff/ai/conversations/${a.conversation.id}/human-messages`;
+      assert.equal((await request(humanPath,{cookie:operator})).status,403);
+      const humanView=await request(humanPath,{cookie:admin});
+      assert.equal(humanView.status,200);
+      assert.deepEqual(humanView.body.messages.map(m=>m.text),["Synthetic paused customer message"]);
+      const humanReply={operationId:randomUUID(),expectedGeneration:humanView.body.generation,expectedConsentEpoch:humanView.body.consentEpoch,text:"Synthetic human reply"};
+      assert.equal((await request(humanPath,{cookie:operator,method:"POST",body:humanReply})).status,403);
+      const manual=await request(humanPath,{cookie:admin,method:"POST",body:humanReply});
+      assert.equal(manual.status,200);
+      assert.equal((await request(humanPath,{cookie:admin,method:"POST",body:humanReply})).body.duplicate,true);
+      assert.equal((await dispatcher.process(manual.body.outboxId)).outcome,"sent");
+      assert.equal(sends.at(-1).chat_id,"200001");
+      const sentView=await request(humanPath,{cookie:admin});
+      assert.equal(sentView.body.messages.find(m=>m.text==="Synthetic human reply").deliveryState,"sent");
+      const staleManual=await request(humanPath,{cookie:admin,method:"POST",body:{...humanReply,operationId:randomUUID(),text:"Synthetic obsolete human reply"}});
+      assert.equal(staleManual.status,200);
       const release={operationId:randomUUID(),action:"release",expectedStatus:"paused_for_human",expectedGeneration:"1"};
       const released=await request(path,{cookie:operator,method:"POST",body:release});
       assert.equal(released.status,200);
       assert.equal(released.body.status,"active");
+      assert.equal((await dispatcher.process(staleManual.body.outboxId)).outcome,"dead_letter");
+      assert.equal((await request(humanPath,{cookie:admin})).status,409);
+      const orphan=await repos.messageRepository.createMessage({conversationId:a.conversation.id,channel:"telegram",direction:"outbound",contentType:"text",senderType:"staff",
+        recipientChannelIdentityId:a.identity.id,body:"Synthetic unaudited control",metadata:{control:"human_reply",consentEpoch:"3",automationGeneration:"2"},status:"queued"});
+      const orphanOutbox=(await repos.outboxRepository.createOutboxMessage({conversationId:a.conversation.id,channel:"telegram",messageId:orphan.id,recipientIdentityId:a.identity.id,content:{type:"text",text:"Synthetic unaudited control"},idempotencyKey:"fixture-unaudited-"+randomUUID()})).outbox;
+      assert.equal((await dispatcher.process(orphanOutbox.id)).outcome,"dead_letter");
       assert.equal(await consentRepo.loadTurnGrant({conversationId:a.conversation.id,normalizedTurnId:a.turnId}),null);
       assert.equal(await consentRepo.loadTurnGrant({conversationId:a.conversation.id,normalizedTurnId:pausedTurn}),null);
       assert.equal((await dispatcher.process(queued)).outcome,"dead_letter");
-      await send(200001,6,5,"Synthetic fresh after release");
+      await send(200001,(lastSequence.get(200001)||0)+1,5,"Synthetic fresh after release");
       const freshMessage=(await repos.messageRepository.listMessagesForConversation(a.conversation.id)).find(m=>m.body==="Synthetic fresh after release");
       const freshTurn=await seedTurn(a.conversation.id,[freshMessage]);
       const grant=await consentRepo.loadTurnGrant({conversationId:a.conversation.id,normalizedTurnId:freshTurn});
@@ -734,7 +771,7 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
       assert.equal((await request(path,{cookie:operator,method:"POST",body:secondPause})).status,200);
       // A delayed release from the previous human takeover cannot release the new one.
       assert.equal((await request(path,{cookie:operator,method:"POST",body:{...release,operationId:randomUUID()}})).status,409);
-      await send(200001,7,6,"/stop");
+      await send(200001,(lastSequence.get(200001)||0)+1,6,"/stop");
       const reviewRelease={...release,operationId:randomUUID(),expectedGeneration:"3"};
       assert.equal((await request(path,{cookie:operator,method:"POST",body:reviewRelease})).status,409);
       assert.equal((await request(path,{cookie:operator,method:"POST",body:{...reviewRelease,bookingReviewAcknowledged:true}})).status,400);

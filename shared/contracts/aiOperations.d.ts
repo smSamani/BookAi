@@ -32,3 +32,10 @@ export type AiBookingReviewAction={operationId:string;sourceTurnId:string;expect
 export type AiBookingReviewResult={sourceTurnId:string;outcome:"created"|"not_created";duplicate:boolean};
 export declare const aiBookingReviewActionSchema:z.ZodType<AiBookingReviewAction>;
 export declare const aiBookingReviewResultSchema:z.ZodType<AiBookingReviewResult>;
+
+export type AiHumanReplyAction={operationId:string;expectedGeneration:string;expectedConsentEpoch:string;text:string};
+export type AiHumanReplyResult={outboxId:string;duplicate:boolean};
+export type AiHumanMessageView={generation:string;consentEpoch:string;messages:{id:string;direction:"inbound"|"outbound";text:string;deliveryState:"received"|"pending"|"processing"|"sent"|"delivered"|"read"|"failed"|"dead_letter"|"unknown";createdAt:string}[]};
+export declare const aiHumanReplyActionSchema:z.ZodType<AiHumanReplyAction>;
+export declare const aiHumanReplyResultSchema:z.ZodType<AiHumanReplyResult>;
+export declare const aiHumanMessageViewSchema:z.ZodType<AiHumanMessageView>;

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Activity, CheckCircle2, CircleAlert, Pause, Play, RefreshCw, Workflow } from 'lucide-react';
-import type { AiOperationsOverview, AiOperationalCount, AiRouteLabScenario, AiRouteLabResult } from '../../../shared/contracts/aiOperations.js';
+import type { AiOperationsOverview, AiOperationalCount, AiRouteLabScenario, AiRouteLabResult, AiHumanMessageView } from '../../../shared/contracts/aiOperations.js';
 import type { EscalationQueueResponse } from '../../../shared/contracts/index.js';
 import { api } from '../../api/client';
 import { useStaffAuth } from '../../context/StaffAuthContext';
@@ -23,7 +23,12 @@ function CountCard({ label, items }: { label: string; items: AiOperationalCount[
 export function AiOperationsPanel() {
   const { hasPermission } = useStaffAuth();
   const canOperate = hasPermission('ai_operations.operate');
+  const canHumanRead=canOperate&&hasPermission('repair_chat.staff.read');
+  const canHumanReply=canHumanRead&&hasPermission('repair_chat.staff.reply');
   const canReviewBooking = canOperate && hasPermission('booking.staff.read');
+  const [humanConversation,setHumanConversation]=useState<string|null>(null);
+  const [humanMessages,setHumanMessages]=useState<AiHumanMessageView|null>(null);
+  const [humanReply,setHumanReply]=useState('');
   const [overview, setOverview] = useState<AiOperationsOverview | null>(null);
   const [escalations, setEscalations] = useState<EscalationQueueResponse | null>(null);
   const [selectedRun, setSelectedRun] = useState<string | null>(null);
@@ -42,7 +47,7 @@ export function AiOperationsPanel() {
   }
 
   async function refresh() {
-    setLoading(true); setError(null);
+    setLoading(true); setError(null); setHumanMessages(null); setHumanConversation(null); setHumanReply('');
     try {
       const [next, queue] = await Promise.all([api.aiOperations(), api.aiEscalations()]);
       setOverview(next); setEscalations(queue);
@@ -68,6 +73,20 @@ export function AiOperationsPanel() {
       await refresh();
     } catch { setError('Automation state was not confirmed. Refresh before trying again.'); }
     finally { setBusy(null); }
+  }
+  async function openHuman(conversationId:string) {
+    if(!canHumanRead||busy)return;
+    setHumanMessages(null);setHumanReply('');setHumanConversation(conversationId);setBusy(conversationId);
+    try{setHumanMessages(await api.aiHumanMessages(conversationId));}catch{setError('Human takeover scope is unavailable.');}finally{setBusy(null);}
+  }
+  async function sendHuman() {
+    if(!canHumanReply||!humanConversation||!humanMessages||!humanReply.trim()||busy)return;
+    if(!window.confirm('Queue this synthetic staff reply in the isolated Telegram fixture?'))return;
+    const conversationId=humanConversation;
+    setBusy(conversationId);setError(null);
+    try{await api.replyAiHuman(conversationId,{operationId:crypto.randomUUID(),expectedGeneration:humanMessages.generation,expectedConsentEpoch:humanMessages.consentEpoch,text:humanReply});
+      setHumanReply('');setHumanMessages(await api.aiHumanMessages(conversationId));setFeedback('Human reply queued; delivery remains consent and takeover gated.');}
+    catch{setHumanMessages(null);setError('Reply not confirmed. Refresh the current takeover scope.');}finally{setBusy(null);}
   }
   async function resolveBookingReview(conversation: AiOperationsOverview['conversations'][number], sourceTurnId:string, outcome:'created'|'not_created') {
     if(!canReviewBooking||busy||!overview?.fixtureEnabled||conversation.status!=='paused_for_human')return;
@@ -124,10 +143,17 @@ export function AiOperationsPanel() {
               <td className="capitalize pr-3">{human(item.status)}{item.requiresBookingReview && <span className="block text-xs text-error font-semibold">Booking review required</span>}{canReviewBooking && item.status==='paused_for_human' && overview.fixtureEnabled && item.bookingReviewTurnIds.map(turnId=><div key={turnId} className="mt-1 text-xs"><span className="font-mono" title={turnId}>{short(turnId)}</span> <button disabled={!!busy} onClick={()=>void resolveBookingReview(item,turnId,'created')} className="underline">Created</button> / <button disabled={!!busy} onClick={()=>void resolveBookingReview(item,turnId,'not_created')} className="underline">Not created</button></div>)}</td><td className="capitalize pr-3">{human(item.consent)}</td><td className="pr-3 whitespace-nowrap text-xs">{time(item.updatedAt)}</td>
               {canOperate && <td>{overview.fixtureEnabled && (item.status === 'active' || item.status === 'paused_for_human') && <button
                 className="inline-flex items-center gap-1 border border-outline-variant rounded-md px-2 py-1 disabled:opacity-50"
-                disabled={!!busy} onClick={() => void change(item)}>{item.status === 'active' ? <><Pause className="w-3 h-3" /> Pause</> : <><Play className="w-3 h-3" /> Release</>}</button>}</td>}
+                disabled={!!busy} onClick={() => void change(item)}>{item.status === 'active' ? <><Pause className="w-3 h-3" /> Pause</> : <><Play className="w-3 h-3" /> Release</>}</button>}{canHumanRead&&overview.fixtureEnabled&&item.status==='paused_for_human'&&<button className="ml-2 underline text-xs" disabled={!!busy} onClick={()=>void openHuman(item.conversationId)}>Human messages</button>}</td>}
             </tr>)}</tbody></table>{!overview.conversations.length && <p className="py-4 text-sm text-on-surface-variant">No customer conversations recorded.</p>}
         </div>
       </section>
+      {humanConversation&&humanMessages&&<section className={panel}>
+        <h3 className="font-semibold">Current human takeover messages</h3>
+        <p className="text-xs text-on-surface-variant">Sanitized text, current consent and takeover only. Synthetic fixture.</p>
+        <div className="max-h-64 overflow-y-auto space-y-2 my-3">{humanMessages.messages.map(message=><div key={message.id} className="text-sm border-b border-outline-variant pb-2"><b>{message.direction==='inbound'?'Customer':'Staff'}</b> <span className="text-xs">{time(message.createdAt)} · {human(message.deliveryState)}</span><p className="whitespace-pre-wrap">{message.text}</p></div>)}</div>
+        {canHumanReply&&<div className="flex gap-2"><textarea className="border rounded p-2 flex-1" maxLength={1000} value={humanReply} onChange={event=>setHumanReply(event.target.value)} placeholder="Synthetic staff reply"/><button disabled={!!busy||!humanReply.trim()} className="bg-primary text-on-primary rounded px-3" onClick={()=>void sendHuman()}>Queue reply</button></div>}
+        <button className="text-xs underline mt-3" onClick={()=>{setHumanConversation(null);setHumanMessages(null);setHumanReply('');}}>Close</button>
+      </section>}
       <section className={panel}>
         <h3 className="font-semibold text-lg">Booking draft oversight</h3>
         <p className="text-xs text-on-surface-variant mt-1">Latest 50 SDK checkpoints · scope comparison and inactivity deadline are informational, not confirmation or authorization.</p>

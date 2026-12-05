@@ -19,7 +19,7 @@ import { KnowledgeServiceError } from "./services/knowledgeService.js";
 import { AgentToolCoreError } from "./services/agentToolCoreService.js";
 import { runBookAiRouteLab } from "./services/bookAiRouteLab.js";
 import { AiOperationsError } from "./services/aiOperationsService.js";
-import { aiOperationsOverviewSchema, aiAutomationActionSchema, aiAutomationResultSchema, aiRouteLabRequestSchema, aiRouteLabResultSchema, aiFailureReviewActionSchema, aiFailureReviewResultSchema, aiBookingReviewActionSchema, aiBookingReviewResultSchema } from "../shared/contracts/aiOperations.js";
+import { aiOperationsOverviewSchema, aiAutomationActionSchema, aiAutomationResultSchema, aiRouteLabRequestSchema, aiRouteLabResultSchema, aiFailureReviewActionSchema, aiFailureReviewResultSchema, aiBookingReviewActionSchema, aiBookingReviewResultSchema, aiHumanReplyActionSchema, aiHumanReplyResultSchema, aiHumanMessageViewSchema } from "../shared/contracts/aiOperations.js";
 import { EscalationQueueInputError } from "./services/escalationQueueService.js";
 import {
   adminOverviewResponseSchema,
@@ -762,6 +762,22 @@ async function route(req, res, runtime) {
       const parsed=aiRouteLabRequestSchema.safeParse(await readJson(req));
       if(!parsed.success) return badRequest(res,"Synthetic route scenario is invalid.",validationMessages(parsed));
       return sendJson(res,200,aiRouteLabResultSchema.parse(await runBookAiRouteLab(parsed.data)));
+    }
+    const humanMatch=path.match(/^\/api\/staff\/ai\/conversations\/([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\/human-messages$/i);
+    if(humanMatch&&["GET","POST"].includes(req.method)){
+      if(!(await requireStaffPermission(req,res,runtime,"ai_operations.operate")))return;
+      if(!(await requireStaffPermission(req,res,runtime,"repair_chat.staff.read")))return;
+      if(req.method==="POST"&&!(await requireStaffPermission(req,res,runtime,"repair_chat.staff.reply")))return;
+      try{
+        const conversationId=humanMatch[1].toLowerCase();
+        if(req.method==="GET")return sendJson(res,200,aiHumanMessageViewSchema.parse(await runtime.services.aiOperations.readHumanMessages({conversationId})));
+        const parsed=aiHumanReplyActionSchema.safeParse(await readJson(req));
+        if(!parsed.success)return badRequest(res,"Human reply request invalid.",[]);
+        return sendJson(res,200,aiHumanReplyResultSchema.parse(await runtime.services.aiOperations.queueHumanReply({conversationId,staffUserId:req.staffPrincipal.id,command:parsed.data})));
+      }catch(error){
+        if(error instanceof AiOperationsError)return sendError(res,error.status,{code:error.code,category:error.status===409?"conflict":error.status===404?"not_found":"dependency",message:error.message,retryable:false});
+        throw error;
+      }
     }
     const bookingReviewMatch=path.match(/^\/api\/staff\/ai\/conversations\/([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\/booking-review$/i);
     if(req.method==="POST"&&bookingReviewMatch){

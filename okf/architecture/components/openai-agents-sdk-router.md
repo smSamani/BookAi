@@ -69,3 +69,5 @@ M5: the existing 24-hour booking draft inactivity rule is enforced by the SDK fi
 ## M12 booking hold correction
 
 Unknown Core reservation outcomes remain conservatively fenced per channel identity, not only per conversation. Eligible later turns bypass the SDK model and booking tools and use the existing fixed support follow-up with deduplicated ticket per reservation/current consent and generation. Migration 0033 stores exact staff review evidence and protects linked Core ledger entries. Release refuses every unresolved reservation; no blanket acknowledgment. See PROJECT_PROGRESS.md and staff-dashboard.md.
+
+M13: Core submission remains bounded (default 10s; allowed 0.5–60s), proof locks held through submission. Competing transaction-local lock timeout is 12s; timeout rolls back/defer and never bypasses consent checks. Fixture worker emits only fixed sanitized phase labels on deferred errors.

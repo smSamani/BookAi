@@ -595,7 +595,7 @@ export async function createRuntime({ env = process.env, driver, pool: suppliedP
         }
         if(bookAiFixtureWorker) throw new RuntimeReadinessError("BookAi fixture worker already started.");
         const processor=createBookAiTurnProcessor({pool,repositories,model,gateway,knowledgeGateway,approvedGuidanceResolver,
-          customerResponseOutbox,conversationLanguage,ticketDeduplication,escalation});
+          customerResponseOutbox,conversationLanguage,ticketDeduplication,escalation,logger:console});
         bookAiFixtureWorker=createBookAiFixtureWorker({processor,intervalMs,batchSize});
         bookAiFixtureWorker.start();
       },

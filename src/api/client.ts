@@ -1,7 +1,7 @@
 /** Typed HTTP client for the Core API. Runtime response schemas live in shared/. */
 
 import { z } from 'zod';
-import { aiOperationsOverviewSchema, aiAutomationActionSchema, aiAutomationResultSchema, aiRouteLabRequestSchema, aiRouteLabResultSchema, type AiRouteLabScenario, type AiAutomationAction, aiFailureReviewActionSchema, aiFailureReviewResultSchema, type AiFailureReviewAction, aiBookingReviewActionSchema, aiBookingReviewResultSchema, type AiBookingReviewAction } from '../../shared/contracts/aiOperations.js';
+import { aiOperationsOverviewSchema, aiAutomationActionSchema, aiAutomationResultSchema, aiRouteLabRequestSchema, aiRouteLabResultSchema, type AiRouteLabScenario, type AiAutomationAction, aiFailureReviewActionSchema, aiFailureReviewResultSchema, type AiFailureReviewAction, aiBookingReviewActionSchema, aiBookingReviewResultSchema, type AiBookingReviewAction, aiHumanReplyActionSchema, aiHumanReplyResultSchema, aiHumanMessageViewSchema, type AiHumanReplyAction } from '../../shared/contracts/aiOperations.js';
 import {
   adminOverviewResponseSchema,
   adminSettingsResponseSchema,
@@ -262,6 +262,8 @@ export const api = {
 
   aiEscalations: (cursor?: string) => request('/staff/ai/escalations?limit=25' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''), escalationQueueResponseSchema),
 
+  aiHumanMessages: (conversationId:string) => request(`/staff/ai/conversations/${encodeURIComponent(conversationId)}/human-messages`,aiHumanMessageViewSchema),
+  replyAiHuman: (conversationId:string,command:AiHumanReplyAction) => request(`/staff/ai/conversations/${encodeURIComponent(conversationId)}/human-messages`,aiHumanReplyResultSchema,{method:'POST',body:JSON.stringify(aiHumanReplyActionSchema.parse(command))}),
   resolveAiBookingReview: (conversationId:string,command:AiBookingReviewAction) => request(`/staff/ai/conversations/${encodeURIComponent(conversationId)}/booking-review`,aiBookingReviewResultSchema,{method:'POST',body:JSON.stringify(aiBookingReviewActionSchema.parse(command))}),
   changeAiAutomation: (conversationId: string, command: AiAutomationAction) => {
     const payload = aiAutomationActionSchema.parse(command);

@@ -63,3 +63,9 @@ export const aiFailureReviewResultSchema=z.strictObject({
 
 export const aiBookingReviewActionSchema=z.strictObject({operationId:z.string().uuid(),sourceTurnId:z.string().uuid(),expectedGeneration:generation,outcome:z.enum(["created","not_created"])});
 export const aiBookingReviewResultSchema=z.strictObject({sourceTurnId:z.string().uuid(),outcome:z.enum(["created","not_created"]),duplicate:z.boolean()});
+
+const humanText=z.string().trim().min(1).max(1000).refine(value=>!/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/u.test(value));
+const epoch=z.string().regex(/^[1-9][0-9]{0,15}$/).refine(value=>Number.isSafeInteger(Number(value)));
+export const aiHumanReplyActionSchema=z.strictObject({operationId:z.string().uuid(),expectedGeneration:generation,expectedConsentEpoch:epoch,text:humanText});
+export const aiHumanReplyResultSchema=z.strictObject({outboxId:z.string().uuid(),duplicate:z.boolean()});
+export const aiHumanMessageViewSchema=z.strictObject({generation,consentEpoch:epoch,messages:z.array(z.strictObject({id:z.string().uuid(),direction:z.enum(["inbound","outbound"]),text:z.string().max(4096),deliveryState:z.enum(["received","pending","processing","sent","delivered","read","failed","dead_letter","unknown"]),createdAt:isoTimestamp})).max(30)});
