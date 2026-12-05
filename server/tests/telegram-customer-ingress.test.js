@@ -563,11 +563,24 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
       const operator=await staff("ai_operations_operator");
       const support=await staff("support");
       const overview="/api/staff/ai/overview";
+      const at=new Date().toISOString();
+      const ticket=await runtime.services.escalation.createTicket({conversationId:a.conversation.id,sourceTurnId:a.turnId,
+        category:"unknown",normalizedQuestionFingerprint:"d".repeat(64),createOperationId:randomUUID(),
+        safeContext:{intent:"unknown",conversationWorkflowType:"booking",language:"en"},createdAt:at});
+      const notification=(await repos.escalationTicketNotificationRepository.createOrGetNotification({
+        ticketId:ticket.ticketId,conversationId:a.conversation.id,destinationChatId:"-100400001",createdAt:at})).notification;
+      const claim=await repos.escalationTicketNotificationRepository.claimNotification({
+        notificationId:notification.notificationId,workerOwner:"fixture-worker",now:at,leaseDurationMs:30000,maxAttempts:3});
+      await repos.escalationTicketNotificationRepository.markFailed({notificationId:notification.notificationId,
+        leaseToken:claim.notification.leaseToken,errorCode:"fixture_sensitive_detail",errorCategory:"permanent",now:at});
+      assert.equal((await runtime.services.escalation.getTicket({ticketId:ticket.ticketId,conversationId:a.conversation.id})).status,"pending");
       assert.equal((await request(overview)).status,401);
       assert.equal((await request(overview,{cookie:support})).status,403);
       const read=await request(overview,{cookie:viewer});
       assert.equal(read.status,200);
       assert.equal(read.body.conversations.length,2);
+      assert.ok(read.body.failures.some(item=>item.kind==="operator_notification"&&item.recordId===notification.notificationId&&item.category==="operator_failure"));
+      assert.doesNotMatch(JSON.stringify(read.body),/fixture_sensitive_detail|100400001/);
       assert.doesNotMatch(JSON.stringify(read.body),/Synthetic status inquiry|Synthetic obsolete response|200001|200002|recipient|token|ciphertext/i);
       const lab="/api/staff/ai/lab";
       assert.equal((await request(lab,{cookie:viewer,method:"POST",body:{scenario:"sdk_status"}})).status,403);
@@ -623,6 +636,9 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
       assert.equal((await request(path,{cookie:operator,method:"POST",body:{...reviewRelease,bookingReviewAcknowledged:true}})).status,200);
       const finalOverview=await request(overview,{cookie:viewer});
       assert.equal(finalOverview.body.conversations.find(c=>c.conversationId===a.conversation.id).requiresBookingReview,false);
+      assert.ok(finalOverview.body.failures.some(item=>item.kind==="outbox"&&item.recordId===queued&&item.category==="delivery_failure"));
+      assert.ok(finalOverview.body.failures.some(item=>item.kind==="turn"&&item.recordId===freshTurn&&item.category==="execution_exhausted"));
+      assert.doesNotMatch(JSON.stringify(finalOverview.body.failures),/Synthetic obsolete response|Synthetic fresh|file_id|ciphertext|token/i);
       assert.equal((await consentRepo.find(a.identity.id)).status,"withdrawn");
       assert.equal(await consentRepo.loadTurnGrant({conversationId:a.conversation.id,normalizedTurnId:freshTurn}),null);
     }finally{

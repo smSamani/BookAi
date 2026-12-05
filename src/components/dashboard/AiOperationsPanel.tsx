@@ -90,7 +90,7 @@ export function AiOperationsPanel() {
             <p className="text-xs font-normal text-on-surface-variant">Official OpenAI Agents SDK · deterministic Core API authority</p></div></div>
         <span className="rounded-full bg-surface-container px-3 py-1 text-xs font-semibold">{overview.fixtureEnabled ? 'Isolated fixture mode' : 'Customer automation disabled'}</span>
       </section>
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2">
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-7 gap-2">
         {overview.components.map(component => <div key={component.name} className="rounded-lg border border-outline-variant bg-surface p-3">
           <p className="text-xs text-on-surface-variant capitalize">{human(component.name)}</p><p className="mt-1 font-semibold text-sm capitalize">{component.status}</p>
         </div>)}
@@ -111,6 +111,16 @@ export function AiOperationsPanel() {
         </div>
       </section>
       <section className={panel}>
+        <h3 className="font-semibold text-lg">Failures & dead letters</h3>
+        <p className="text-xs text-on-surface-variant mt-1">Read-only latest 50 · safe categories and opaque references. Review in Core or approved operator workflow; no replay button.</p>
+        {overview.failures.length ? <div className="mt-4 overflow-x-auto">
+          <table className="w-full text-left text-sm"><thead className="text-xs uppercase text-on-surface-variant"><tr><th className="pb-2">Record</th><th>Source</th><th>Category</th><th>State</th><th>Updated</th></tr></thead>
+            <tbody>{overview.failures.map(item => <tr key={item.kind + item.recordId} className="border-t border-outline-variant">
+              <td className="py-3 pr-3 font-mono" title={item.recordId}>{short(item.recordId)}</td><td className="capitalize">{human(item.kind)}</td>
+              <td className="capitalize text-on-surface-variant">{human(item.category)}</td><td className="text-error">{human(item.state)}</td><td className="text-xs whitespace-nowrap">{time(item.updatedAt)}</td>
+            </tr>)}</tbody></table></div> : <p className="mt-4 text-sm text-on-surface-variant">No failed or dead-letter records.</p>}
+      </section>
+      <section className={panel}>
         <h3 className="font-semibold text-lg">Run evidence</h3>
         <p className="text-xs text-on-surface-variant mt-1">Latest 50 persisted response runs. Recorded node path only, not hidden reasoning.</p>
         {run ? <div className="mt-4 grid gap-4 lg:grid-cols-[1fr_1fr]">
@@ -120,7 +130,9 @@ export function AiOperationsPanel() {
             </button>)}</div>
           <div className="bg-surface-container-low rounded-lg p-4 text-sm">
             <div className="flex gap-2 items-center font-semibold"><Workflow className="w-4 h-4" /> Run {short(run.runId)}</div>
-            <dl className="grid grid-cols-2 gap-2 mt-3"><dt>Conversation</dt><dd className="font-mono">{short(run.conversationId)}</dd><dt>Version</dt><dd>{run.workflowVersion}</dd><dt>Duration</dt><dd>{run.durationMs === null ? '—' : run.durationMs + ' ms'}</dd><dt>Failure category</dt><dd>{run.errorCategory ?? 'None recorded'}</dd></dl>
+            <dl className="grid grid-cols-2 gap-2 mt-3"><dt>Conversation</dt><dd className="font-mono">{short(run.conversationId)}</dd><dt>Version</dt><dd>{run.workflowVersion}</dd><dt>Duration</dt><dd>{run.durationMs === null ? '—' : run.durationMs + ' ms'}</dd><dt>Failure category</dt><dd>{run.errorCategory ?? 'None recorded'}</dd>
+              <dt>Bound route</dt><dd>{run.decisionRoute ? human(run.decisionRoute) : 'Not recorded'}</dd>
+              <dt>Classifier source</dt><dd>{run.classificationSource ?? 'Not recorded'}</dd></dl>
             <div className="mt-4 flex flex-wrap gap-2 items-center">{run.nodePath.map((node, index) => <span key={index} className="inline-flex gap-2 items-center">{index > 0 && <span aria-hidden="true">→</span>}<span className="rounded-md border border-outline-variant bg-surface px-2 py-1 text-xs font-mono">{node}</span></span>)}</div>
           </div>
         </div> : <p className="mt-4 text-sm text-on-surface-variant">No persisted runs. Start a synthetic fixture scenario to generate evidence.</p>}

@@ -143,6 +143,10 @@ test("processes only consented private Telegram fixture voice/photos and revokes
     assert.deepEqual(downloaded,["fixture.ogg","fixture.jpg"]);
     assert.equal(Number((await database.pool.query("SELECT count(*) FROM telegram_customer_media_handles WHERE file_id_ciphertext IS NOT NULL")).rows[0].count),0);
     assert.equal(methods.filter(method=>method==="getFile").length,3);
+    const overview=await runtime.services.aiOperations.overview();
+    assert.ok(overview.failures.some(item=>item.kind==="media"&&item.state==="dead_letter"&&item.category==="media_failure"));
+    assert.ok(overview.components.some(item=>item.name==="media_processing"));
+    assert.doesNotMatch(JSON.stringify(overview),/fixture_delayed_voice|file_id|ciphertext|api.telegram.org/i);
     await post(voiceFields("fixture_voice_file"));
     assert.equal(await count("telegram_customer_media_handles"),3);
   }finally{

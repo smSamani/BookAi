@@ -106,6 +106,10 @@ test("auto-scans persisted Telegram work after consent, with actual Redis assemb
     await waitFor(async()=>Number((await database.pool.query("SELECT count(*) FROM normalized_turns WHERE status='completed'")).rows[0].count)===1);
     assert.equal(modelCalls,1);
     assert.equal((await database.pool.query("SELECT directive FROM local_agent_runs")).rows[0].directive,"ASK_STATUS_REFERENCE");
+    const initialOverview=await runtime.services.aiOperations.overview();
+    assert.equal(initialOverview.runs[0].decisionRoute,"status");
+    assert.equal(initialOverview.runs[0].classificationSource,"model");
+    assert.doesNotMatch(JSON.stringify(initialOverview),/Synthetic status inquiry|fixture_secret|provider token/i);
     assert.equal(runtime.bookAiFixtureHealth().status,"healthy");
     await assert.rejects(runtime.startBookAiFixture({model,gateway,knowledgeGateway:{}}),/already/);
     const firstRuntime=runtime;

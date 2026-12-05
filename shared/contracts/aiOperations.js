@@ -10,7 +10,7 @@ const counts = z.array(z.strictObject({state:safeCode,count})).max(20);
 export const aiOperationsOverviewSchema = z.strictObject({
   fixtureEnabled:z.boolean(),
   worker:z.enum(["healthy","degraded","stopped"]),
-  components:z.array(z.strictObject({name:z.enum(["postgres","redis","turn_assembly","outbox","telegram_fixture","sdk_worker"]),status:z.enum(["healthy","degraded","disabled","stopped","unavailable","configured"])})).length(6),
+  components:z.array(z.strictObject({name:z.enum(["postgres","redis","turn_assembly","outbox","telegram_fixture","sdk_worker","media_processing"]),status:z.enum(["healthy","degraded","disabled","stopped","unavailable","configured"])})).length(7),
   turns:counts,
   outbox:counts,
   escalations:counts,
@@ -18,11 +18,18 @@ export const aiOperationsOverviewSchema = z.strictObject({
     conversationId:z.string().uuid(),status,generation,requiresBookingReview:z.boolean(),consent:z.enum(["pending","granted","withdrawn","unknown"]),
     updatedAt:isoTimestamp,
   })).max(50),
+  failures:z.array(z.strictObject({
+    kind:z.enum(["turn","outbox","media","escalation","operator_notification"]),recordId:z.string().uuid(),conversationId:z.string().uuid(),
+    category:z.enum(["consent_or_takeover","booking_review_required","execution_exhausted","turn_failure","ambiguous_submission","delivery_failure","media_failure","operator_failure"]),
+    state:z.enum(["failed","dead_letter"]),updatedAt:isoTimestamp,
+  })).max(50),
   runs:z.array(z.strictObject({
     runId:z.string().uuid(),conversationId:z.string().uuid(),sourceTurnId:z.string().uuid().nullable(),
     workflowType,workflowVersion:z.number().int().positive(),directive:safeCode,status:z.enum(["running","completed","failed","aborted"]),
     startedAt:isoTimestamp,durationMs:count.nullable(),errorCategory:safeCode.nullable(),
     nodePath:z.array(safeCode).max(32),
+    decisionRoute:z.enum(["booking","status","repair_guidance","human_help","unknown"]).nullable(),
+    classificationSource:z.enum(["rule","model","fallback"]).nullable(),
   })).max(50),
 });
 export const aiAutomationActionSchema=z.strictObject({

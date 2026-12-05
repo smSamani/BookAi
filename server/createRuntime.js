@@ -575,7 +575,7 @@ export async function createRuntime({ env = process.env, driver, pool: suppliedP
     const aiOperations = createAiOperationsService({
       pool,fixtureEnabled:config.telegramCustomer.enabled,
       workerHealth:()=>bookAiFixtureWorker?.health()||{status:"stopped"},
-      componentHealth:{redis:()=>queueRuntime.health(),turn_assembly:()=>turnAssembly.health(),outbox:()=>outboxDispatcher.health()},
+      componentHealth:{redis:()=>queueRuntime.health(),turn_assembly:()=>turnAssembly.health(),outbox:()=>outboxDispatcher.health(),media_processing:()=>mediaRuntime.health()},
     });
     const services = createServiceBundle({ aiOperations, settings, persistence, staffAuth, serviceAuth, whatsappIngress, telegramCustomerIngress, outboxDispatcher, escalationAnswerDelivery, escalationTimePolicy, escalationQueue, localRun, tracing, onlineMonitoring, costLatencyBudgets, telegramAdmin, telegramAdminReply, telegramEscalationNotification, conversationLanguage, conversationProcessing, turnAssembly, knowledge, mediaProcessing, mediaRuntime, mediaDeletion, mediaRetention, customerResponseOutbox, escalation, unknownAnswerEscalation, ticketDeduplication, escalationPendingFollowUp });
     return Object.freeze({
