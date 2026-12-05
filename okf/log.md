@@ -1,6 +1,7 @@
 # BookAi OKF Update Log
 
 ## 2026-12-05
+- **Operational admin (M10)**: bounded SDK booking-draft metadata and fixture-only encrypted-data-free failure-review ledger, role-protected exact-revision/operation acknowledgment with no state change or replay (0032). Separate operator ticket remains authoritative.
 - **Fixture retention rehearsal (M9)**: record-class provisional policy, explicit owned-test-schema preview/apply of obsolete SDK checkpoints, conservative hold and evidence filters and metadata audit ledger (0031); no automatic or production deletion.
 - **Legacy draft reconciliation (M8)**: migration 0030 makes historical Telegram drafts read-only, expires resumable legacy records in place, and projects metadata from the single consent/generation-scoped SDK authority without importing unverified state. Non-Telegram lifecycle preserved.
 - **Telegram fixed response and operator answer channel adaptation**: migration 0025, channel-aware fixed response and local-run linkage, trusted all-membership source consent epoch and correct operator-answer customer recipient; synthetic PostgreSQL and mock Bot API scenarios verify replay and cross-scope rejection.

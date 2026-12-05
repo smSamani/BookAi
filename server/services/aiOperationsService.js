@@ -1,4 +1,4 @@
-import { aiOperationsOverviewSchema,aiAutomationActionSchema,aiAutomationResultSchema } from "../../shared/contracts/aiOperations.js";
+import { aiOperationsOverviewSchema,aiAutomationActionSchema,aiAutomationResultSchema,aiFailureReviewActionSchema,aiFailureReviewResultSchema } from "../../shared/contracts/aiOperations.js";
 import { UNRESOLVED_BOOKING_AUTHORIZATION,hasUnresolvedBookingAuthorization } from "../repositories/postgres/bookAiBookingAuthorization.js";
 import { withTransaction } from "../db/transaction.js";
 
@@ -15,7 +15,7 @@ function countRows(result){return result.rows.map(row=>({state:row.state,count:N
 export function createAiOperationsService({pool,fixtureEnabled=false,workerHealth=()=>({status:"stopped"}),componentHealth={}}={}) {
   if(!pool?.query||!pool?.connect) throw new TypeError("AI operations requires PostgreSQL.");
   async function overview() {
-    const [turns,outbox,escalations,conversations,runs,failures]=await Promise.all([
+    const [turns,outbox,escalations,conversations,runs,failures,drafts]=await Promise.all([
       pool.query(`SELECT turn.status AS state,count(*) AS count FROM normalized_turns turn
         JOIN conversations conversation ON conversation.id=turn.conversation_id
         JOIN channel_identities identity ON identity.id=conversation.channel_identity_id AND identity.channel='telegram'
@@ -37,33 +37,10 @@ export function createAiOperationsService({pool,fixtureEnabled=false,workerHealt
         WHERE run.channel='telegram' ORDER BY run.started_at DESC,run.run_id LIMIT 50`),
       // No raw error/message/queue payload is selected. Only fixed categories,
       // opaque identifiers, state and time are returned to the staff UI.
-      pool.query(`SELECT * FROM (
-        SELECT 'turn' AS kind,turn.id AS record_id,turn.conversation_id,turn.status AS state,turn.updated_at,
-          CASE turn.failure_code WHEN 'consent_scope_blocked' THEN 'consent_or_takeover'
-            WHEN 'booking_resolution_required' THEN 'booking_review_required'
-            WHEN 'bookai_attempts_exhausted' THEN 'execution_exhausted' ELSE 'turn_failure' END AS category
-        FROM normalized_turns turn JOIN conversations conversation ON conversation.id=turn.conversation_id
-        JOIN channel_identities identity ON identity.id=conversation.channel_identity_id AND identity.channel='telegram' WHERE turn.status='failed'
-        UNION ALL
-        SELECT 'outbox',outbox.id,outbox.conversation_id,outbox.status,outbox.updated_at,
-          CASE WHEN outbox.send_phase='outcome_unknown' THEN 'ambiguous_submission' ELSE 'delivery_failure' END
-        FROM outbox_messages outbox WHERE outbox.channel='telegram' AND outbox.status IN ('failed','dead_letter')
-        UNION ALL
-        SELECT 'media',job.id,message.conversation_id,job.status,job.updated_at,'media_failure'
-        FROM media_processing_jobs job JOIN media_assets asset ON asset.id=job.media_asset_id
-        JOIN messages message ON message.id=asset.message_id AND message.channel='telegram'
-        WHERE job.status IN ('failed','dead_letter')
-        UNION ALL
-        SELECT 'escalation',ticket.id,ticket.conversation_id,ticket.status,ticket.updated_at,'operator_failure'
-        FROM escalation_tickets ticket JOIN conversations conversation ON conversation.id=ticket.conversation_id
-        JOIN channel_identities identity ON identity.id=conversation.channel_identity_id AND identity.channel='telegram'
-        WHERE ticket.status='failed'
-        UNION ALL
-        SELECT 'operator_notification',notice.id,notice.conversation_id,notice.status,notice.updated_at,'operator_failure'
-        FROM escalation_ticket_notifications notice JOIN conversations conversation ON conversation.id=notice.conversation_id
-        JOIN channel_identities identity ON identity.id=conversation.channel_identity_id AND identity.channel='telegram'
-        WHERE notice.status='failed'
-      ) failures ORDER BY updated_at DESC,record_id LIMIT 50`),
+      pool.query(`SELECT failure.*,review.reviewed_at FROM bookai_operation_failures failure
+        LEFT JOIN bookai_failure_reviews review ON review.kind=failure.kind AND review.record_id=failure.record_id AND review.revision=failure.revision
+        ORDER BY failure.updated_at DESC,failure.record_id LIMIT 50`),
+      pool.query("SELECT conversation_id,workflow_id,workflow_status,scope_matches,inactivity_deadline,updated_at FROM bookai_booking_draft_summary ORDER BY updated_at DESC,workflow_id LIMIT 50"),
     ]);
     const worker=workerHealth().status;
     const componentNames=["redis","turn_assembly","outbox","media_processing"];
@@ -79,7 +56,9 @@ export function createAiOperationsService({pool,fixtureEnabled=false,workerHealt
       components:[{name:"postgres",status:"healthy"},...components,{name:"telegram_fixture",status:fixtureEnabled?"configured":"disabled"},{name:"sdk_worker",status:worker}],
       turns:countRows(turns),outbox:countRows(outbox),escalations:countRows(escalations),
       conversations:conversations.rows.map(row=>({conversationId:row.id,status:row.status,generation:row.generation,consent:row.consent,requiresBookingReview:row.requires_booking_review,updatedAt:row.updated_at.toISOString()})),
-      failures:failures.rows.map(row=>({kind:row.kind,recordId:row.record_id,conversationId:row.conversation_id,category:row.category,state:row.state,updatedAt:row.updated_at.toISOString()})),
+      drafts:drafts.rows.map(row=>({conversationId:row.conversation_id,workflowId:row.workflow_id,
+        status:row.workflow_status,scopeMatches:row.scope_matches,updatedAt:row.updated_at.toISOString(),inactivityDeadline:row.inactivity_deadline.toISOString()})),
+      failures:failures.rows.map(row=>({kind:row.kind,recordId:row.record_id,conversationId:row.conversation_id,category:row.category,state:row.state,updatedAt:row.updated_at.toISOString(),revision:row.revision,reviewedAt:row.reviewed_at?.toISOString()??null})),
       runs:runs.rows.map(row=>({runId:row.run_id,conversationId:row.conversation_id,sourceTurnId:row.source_turn_id,
         workflowType:row.workflow_type,workflowVersion:row.workflow_version,directive:row.directive,status:row.status,
         startedAt:row.started_at.toISOString(),durationMs:row.duration_ms===null?null:Number(row.duration_ms),errorCategory:row.error_category,nodePath:row.node_path,decisionRoute:row.decision_route,classificationSource:row.classification_source})),
@@ -118,5 +97,37 @@ export function createAiOperationsService({pool,fixtureEnabled=false,workerHealt
       return aiAutomationResultSchema.parse({conversationId,operationId:command.operationId,status:next,generation,duplicate:false});
     });
   }
-  return Object.freeze({overview,changeAutomation});
+  // Review is an audit acknowledgment of one observed failure revision;
+  // it cannot resolve, retry, cancel, send, or release any underlying work.
+  async function reviewFailure({staffUserId,command:raw}={}) {
+    if(!fixtureEnabled) throw new AiOperationsError("fixture_disabled","Failure review requires the isolated BookAi fixture.",503);
+    const command=aiFailureReviewActionSchema.parse(raw);
+    const sourceTable={turn:"normalized_turns",outbox:"outbox_messages",media:"media_processing_jobs",
+      escalation:"escalation_tickets",operator_notification:"escalation_ticket_notifications"}[command.kind];
+    function result(prior,duplicate){
+      if(prior.kind!==command.kind||prior.record_id!==command.recordId||prior.revision!==command.expectedRevision||prior.staff_user_id!==staffUserId)
+        throw new AiOperationsError("failure_review_conflict","The operation is already bound to a different review.",409);
+      return aiFailureReviewResultSchema.parse({operationId:prior.operation_id,kind:prior.kind,recordId:prior.record_id,
+        revision:prior.revision,reviewedAt:prior.reviewed_at.toISOString(),duplicate});
+    }
+    return withTransaction(pool,async client=>{
+      // Table name is selected exclusively from the strict fixed enum.
+      const locked=await client.query(`SELECT source.id FROM ${sourceTable} source WHERE source.id=$1
+        AND EXISTS (SELECT 1 FROM bookai_operation_failures failure WHERE failure.kind=$2 AND failure.record_id=source.id)
+        FOR NO KEY UPDATE OF source`,[command.recordId,command.kind]);
+      const existing=await client.query("SELECT * FROM bookai_failure_reviews WHERE operation_id=$1",[command.operationId]);
+      if(existing.rowCount)return result(existing.rows[0],true);
+      if(!locked.rowCount)throw new AiOperationsError("failure_not_found","The current Telegram failure was not found.",404);
+      const current=(await client.query("SELECT * FROM bookai_operation_failures WHERE kind=$1 AND record_id=$2",[command.kind,command.recordId])).rows[0];
+      if(!current)throw new AiOperationsError("failure_not_found","The current Telegram failure was not found.",404);
+      if(current.revision!==command.expectedRevision)throw new AiOperationsError("failure_review_conflict","The failure changed; refresh the queue.",409);
+      const inserted=await client.query(`INSERT INTO bookai_failure_reviews(operation_id,kind,record_id,conversation_id,revision,staff_user_id)
+        VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING *`,[command.operationId,command.kind,command.recordId,current.conversation_id,current.revision,staffUserId]);
+      if(inserted.rowCount)return result(inserted.rows[0],false);
+      const raced=await client.query("SELECT * FROM bookai_failure_reviews WHERE operation_id=$1",[command.operationId]);
+      if(raced.rowCount)return result(raced.rows[0],true);
+      throw new AiOperationsError("failure_review_conflict","This revision has already been reviewed; refresh the queue.",409);
+    });
+  }
+  return Object.freeze({overview,changeAutomation,reviewFailure});
 }

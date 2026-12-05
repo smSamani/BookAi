@@ -6,6 +6,8 @@ const safeCode = z.string().regex(/^[A-Za-z][A-Za-z0-9_.-]{0,79}$/);
 const generation = z.string().regex(/^(0|[1-9][0-9]{0,15})$/).refine(value => Number.isSafeInteger(Number(value)));
 const status = z.enum(["active","paused_for_human","blocked","closed"]);
 const workflowType = z.enum(["booking","status","repair_guidance","escalation_follow_up"]);
+const failureKind=z.enum(["turn","outbox","media","escalation","operator_notification"]);
+const failureRevision=z.string().max(128).regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z:(failed|dead_letter):[a-z_]+$/);
 const counts = z.array(z.strictObject({state:safeCode,count})).max(20);
 export const aiOperationsOverviewSchema = z.strictObject({
   fixtureEnabled:z.boolean(),
@@ -18,10 +20,11 @@ export const aiOperationsOverviewSchema = z.strictObject({
     conversationId:z.string().uuid(),status,generation,requiresBookingReview:z.boolean(),consent:z.enum(["pending","granted","withdrawn","unknown"]),
     updatedAt:isoTimestamp,
   })).max(50),
+  drafts:z.array(z.strictObject({conversationId:z.string().uuid(),workflowId:z.string().uuid(),status:z.enum(["collecting","awaiting_clarification","awaiting_confirmation","creating_booking","completed","cancelled","failed"]),scopeMatches:z.boolean(),updatedAt:isoTimestamp,inactivityDeadline:isoTimestamp})).max(50),
   failures:z.array(z.strictObject({
-    kind:z.enum(["turn","outbox","media","escalation","operator_notification"]),recordId:z.string().uuid(),conversationId:z.string().uuid(),
+    kind:failureKind,recordId:z.string().uuid(),conversationId:z.string().uuid(),
     category:z.enum(["consent_or_takeover","booking_review_required","execution_exhausted","turn_failure","ambiguous_submission","delivery_failure","media_failure","operator_failure"]),
-    state:z.enum(["failed","dead_letter"]),updatedAt:isoTimestamp,
+    state:z.enum(["failed","dead_letter"]),updatedAt:isoTimestamp,revision:failureRevision,reviewedAt:isoTimestamp.nullable(),
   })).max(50),
   runs:z.array(z.strictObject({
     runId:z.string().uuid(),conversationId:z.string().uuid(),sourceTurnId:z.string().uuid().nullable(),
@@ -50,4 +53,11 @@ const labRoute=z.enum(["blocked","booking","status","repair_guidance","human_hel
 export const aiRouteLabResultSchema=z.strictObject({
   scenario:aiRouteLabRequestSchema.shape.scenario,expectedRoute:labRoute,actualRoute:labRoute,
   modelInvocations:z.number().int().min(0).max(1),passed:z.boolean(),
+});
+
+export const aiFailureReviewActionSchema=z.strictObject({
+  operationId:z.string().uuid(),kind:failureKind,recordId:z.string().uuid(),expectedRevision:failureRevision,
+});
+export const aiFailureReviewResultSchema=z.strictObject({
+  operationId:z.string().uuid(),kind:failureKind,recordId:z.string().uuid(),revision:failureRevision,reviewedAt:isoTimestamp,duplicate:z.boolean(),
 });

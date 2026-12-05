@@ -19,7 +19,7 @@ import { KnowledgeServiceError } from "./services/knowledgeService.js";
 import { AgentToolCoreError } from "./services/agentToolCoreService.js";
 import { runBookAiRouteLab } from "./services/bookAiRouteLab.js";
 import { AiOperationsError } from "./services/aiOperationsService.js";
-import { aiOperationsOverviewSchema, aiAutomationActionSchema, aiAutomationResultSchema, aiRouteLabRequestSchema, aiRouteLabResultSchema } from "../shared/contracts/aiOperations.js";
+import { aiOperationsOverviewSchema, aiAutomationActionSchema, aiAutomationResultSchema, aiRouteLabRequestSchema, aiRouteLabResultSchema, aiFailureReviewActionSchema, aiFailureReviewResultSchema } from "../shared/contracts/aiOperations.js";
 import { EscalationQueueInputError } from "./services/escalationQueueService.js";
 import {
   adminOverviewResponseSchema,
@@ -743,6 +743,18 @@ async function route(req, res, runtime) {
       if (!(await requireStaffPermission(req,res,runtime,"ai_operations.read"))) return;
       if (url.searchParams.size) return badRequest(res,"AI operations overview does not accept filters.",[]);
       return sendJson(res,200,aiOperationsOverviewSchema.parse(await runtime.services.aiOperations.overview()));
+    }
+    if (req.method === "POST" && path === "/api/staff/ai/failures/review") {
+      if (!(await requireStaffPermission(req,res,runtime,"ai_operations.operate"))) return;
+      const parsed=aiFailureReviewActionSchema.safeParse(await readJson(req));
+      if(!parsed.success) return badRequest(res,"Failure review request failed validation.",validationMessages(parsed));
+      try {
+        const result=await runtime.services.aiOperations.reviewFailure({staffUserId:req.staffPrincipal.id,command:parsed.data});
+        return sendJson(res,200,aiFailureReviewResultSchema.parse(result));
+      } catch(error) {
+        if(error instanceof AiOperationsError) return sendError(res,error.status,{code:error.code,category:error.status===409?"conflict":error.status===404?"not_found":"dependency",message:error.message,retryable:false});
+        throw error;
+      }
     }
     if (req.method === "POST" && path === "/api/staff/ai/lab") {
       if (!(await requireStaffPermission(req,res,runtime,"ai_operations.operate"))) return;

@@ -69,6 +69,17 @@ export function AiOperationsPanel() {
     } catch { setError('Automation state was not confirmed. Refresh before trying again.'); }
     finally { setBusy(null); }
   }
+  async function reviewFailure(failure: AiOperationsOverview['failures'][number]) {
+    if (!canOperate || busy || !overview?.fixtureEnabled || failure.reviewedAt) return;
+    if (!window.confirm('Acknowledge that you reviewed this failure? This does not resolve, retry or resend anything, or release booking review.')) return;
+    setBusy(failure.recordId); setFeedback(null); setError(null);
+    try {
+      await api.reviewAiFailure({operationId:crypto.randomUUID(),kind:failure.kind,recordId:failure.recordId,expectedRevision:failure.revision});
+      setFeedback('Review recorded. The underlying failure remains unchanged.');
+      await refresh();
+    } catch { setError('Failure review was not confirmed. Refresh the record before trying again.'); }
+    finally { setBusy(null); }
+  }
   const run = overview?.runs.find(item => item.runId === selectedRun) ?? overview?.runs[0];
   return <div className="space-y-5">
     <div className="flex flex-wrap items-start justify-between gap-3">
@@ -111,13 +122,24 @@ export function AiOperationsPanel() {
         </div>
       </section>
       <section className={panel}>
+        <h3 className="font-semibold text-lg">Booking draft oversight</h3>
+        <p className="text-xs text-on-surface-variant mt-1">Latest 50 SDK checkpoints · scope comparison and inactivity deadline are informational, not confirmation or authorization.</p>
+        {overview.drafts.length ? <div className="mt-4 overflow-x-auto"><table className="w-full text-left text-sm">
+          <thead className="text-xs uppercase text-on-surface-variant"><tr><th>Workflow</th><th>Conversation</th><th>Status</th><th>Scope</th><th>Inactivity deadline</th></tr></thead>
+          <tbody>{overview.drafts.map(item => <tr key={item.workflowId} className="border-t border-outline-variant">
+            <td className="py-3 font-mono" title={item.workflowId}>{short(item.workflowId)}</td><td className="font-mono" title={item.conversationId}>{short(item.conversationId)}</td><td className="capitalize">{human(item.status)}</td>
+            <td>{item.scopeMatches ? 'Scope matches' : 'Fenced'}</td><td className="text-xs whitespace-nowrap">{time(item.inactivityDeadline)}</td>
+          </tr>)}</tbody></table></div> : <p className="mt-4 text-sm text-on-surface-variant">No persisted booking drafts.</p>}
+      </section>
+      <section className={panel}>
         <h3 className="font-semibold text-lg">Failures & dead letters</h3>
-        <p className="text-xs text-on-surface-variant mt-1">Read-only latest 50 · safe categories and opaque references. Review in Core or approved operator workflow; no replay button.</p>
+        <p className="text-xs text-on-surface-variant mt-1">Latest 50 · safe categories and opaque references. Acknowledgment records review only; resolve in Core or approved operator workflow. No replay button.</p>
         {overview.failures.length ? <div className="mt-4 overflow-x-auto">
-          <table className="w-full text-left text-sm"><thead className="text-xs uppercase text-on-surface-variant"><tr><th className="pb-2">Record</th><th>Source</th><th>Category</th><th>State</th><th>Updated</th></tr></thead>
+          <table className="w-full text-left text-sm"><thead className="text-xs uppercase text-on-surface-variant"><tr><th className="pb-2">Record</th><th>Source</th><th>Category</th><th>State</th><th>Updated</th><th>Review</th></tr></thead>
             <tbody>{overview.failures.map(item => <tr key={item.kind + item.recordId} className="border-t border-outline-variant">
               <td className="py-3 pr-3 font-mono" title={item.recordId}>{short(item.recordId)}</td><td className="capitalize">{human(item.kind)}</td>
               <td className="capitalize text-on-surface-variant">{human(item.category)}</td><td className="text-error">{human(item.state)}</td><td className="text-xs whitespace-nowrap">{time(item.updatedAt)}</td>
+              <td className="pl-2 whitespace-nowrap">{item.reviewedAt ? <span className="text-xs">Reviewed {time(item.reviewedAt)}</span> : canOperate && overview.fixtureEnabled ? <button className="border border-outline-variant rounded-md px-2 py-1 text-xs disabled:opacity-50" disabled={!!busy} onClick={() => void reviewFailure(item)}>Acknowledge</button> : <span className="text-xs">Not reviewed</span>}</td>
             </tr>)}</tbody></table></div> : <p className="mt-4 text-sm text-on-surface-variant">No failed or dead-letter records.</p>}
       </section>
       <section className={panel}>

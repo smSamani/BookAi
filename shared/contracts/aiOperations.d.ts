@@ -3,6 +3,9 @@ export type AiConversationStatus = "active" | "paused_for_human" | "blocked" | "
 export type AiAutomationAction = {operationId:string;action:"pause"|"release";expectedStatus:"active"|"paused_for_human";expectedGeneration:string;bookingReviewAcknowledged?:boolean};
 export type AiAutomationResult = {conversationId:string;operationId:string;status:"active"|"paused_for_human";generation:string;duplicate:boolean};
 export type AiOperationalCount = {state:string;count:number};
+export type AiFailureKind = "turn"|"outbox"|"media"|"escalation"|"operator_notification";
+export type AiFailureReviewAction = {operationId:string;kind:AiFailureKind;recordId:string;expectedRevision:string};
+export type AiFailureReviewResult = {operationId:string;kind:AiFailureKind;recordId:string;revision:string;reviewedAt:string;duplicate:boolean};
 export interface AiOperationsOverview {
   fixtureEnabled:boolean;
   worker:"healthy"|"degraded"|"stopped";
@@ -11,7 +14,8 @@ export interface AiOperationsOverview {
   outbox:AiOperationalCount[];
   escalations:AiOperationalCount[];
   conversations:{conversationId:string;status:AiConversationStatus;generation:string;requiresBookingReview:boolean;consent:"pending"|"granted"|"withdrawn"|"unknown";updatedAt:string}[];
-  failures:{kind:"turn"|"outbox"|"media"|"escalation"|"operator_notification";recordId:string;conversationId:string;category:"consent_or_takeover"|"booking_review_required"|"execution_exhausted"|"turn_failure"|"ambiguous_submission"|"delivery_failure"|"media_failure"|"operator_failure";state:"failed"|"dead_letter";updatedAt:string}[];
+  drafts:{conversationId:string;workflowId:string;status:"collecting"|"awaiting_clarification"|"awaiting_confirmation"|"creating_booking"|"completed"|"cancelled"|"failed";scopeMatches:boolean;updatedAt:string;inactivityDeadline:string}[];
+  failures:{kind:AiFailureKind;recordId:string;conversationId:string;category:"consent_or_takeover"|"booking_review_required"|"execution_exhausted"|"turn_failure"|"ambiguous_submission"|"delivery_failure"|"media_failure"|"operator_failure";state:"failed"|"dead_letter";updatedAt:string;revision:string;reviewedAt:string|null}[];
   runs:{runId:string;conversationId:string;sourceTurnId:string|null;workflowType:"booking"|"status"|"repair_guidance"|"escalation_follow_up";workflowVersion:number;directive:string;status:"running"|"completed"|"failed"|"aborted";startedAt:string;durationMs:number|null;errorCategory:string|null;nodePath:string[];decisionRoute:"booking"|"status"|"repair_guidance"|"human_help"|"unknown"|null;classificationSource:"rule"|"model"|"fallback"|null}[];
 }
 export declare const aiOperationsOverviewSchema:z.ZodType<AiOperationsOverview>;
@@ -21,3 +25,5 @@ export type AiRouteLabScenario = "missing_consent"|"human_takeover"|"human_reque
 export interface AiRouteLabResult {scenario:AiRouteLabScenario;expectedRoute:string;actualRoute:string;modelInvocations:number;passed:boolean}
 export declare const aiRouteLabRequestSchema:z.ZodType<{scenario:AiRouteLabScenario}>;
 export declare const aiRouteLabResultSchema:z.ZodType<AiRouteLabResult>;
+export declare const aiFailureReviewActionSchema:z.ZodType<AiFailureReviewAction>;
+export declare const aiFailureReviewResultSchema:z.ZodType<AiFailureReviewResult>;

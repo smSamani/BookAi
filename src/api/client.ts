@@ -1,7 +1,7 @@
 /** Typed HTTP client for the Core API. Runtime response schemas live in shared/. */
 
 import { z } from 'zod';
-import { aiOperationsOverviewSchema, aiAutomationActionSchema, aiAutomationResultSchema, aiRouteLabRequestSchema, aiRouteLabResultSchema, type AiRouteLabScenario, type AiAutomationAction } from '../../shared/contracts/aiOperations.js';
+import { aiOperationsOverviewSchema, aiAutomationActionSchema, aiAutomationResultSchema, aiRouteLabRequestSchema, aiRouteLabResultSchema, type AiRouteLabScenario, type AiAutomationAction, aiFailureReviewActionSchema, aiFailureReviewResultSchema, type AiFailureReviewAction } from '../../shared/contracts/aiOperations.js';
 import {
   adminOverviewResponseSchema,
   adminSettingsResponseSchema,
@@ -253,6 +253,9 @@ export const api = {
   staffMe: () => request('/staff/auth/me', staffLoginResponseSchema),
 
   aiOperations: () => request('/staff/ai/overview', aiOperationsOverviewSchema),
+
+  reviewAiFailure: (command: AiFailureReviewAction) => request('/staff/ai/failures/review', aiFailureReviewResultSchema,
+    {method:'POST',body:JSON.stringify(aiFailureReviewActionSchema.parse(command))}),
 
   runAiRouteLab: (scenario: AiRouteLabScenario) => request('/staff/ai/lab', aiRouteLabResultSchema,
     {method:'POST',body:JSON.stringify(aiRouteLabRequestSchema.parse({scenario}))}),

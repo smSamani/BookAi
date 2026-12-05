@@ -589,6 +589,10 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
     const a=await grantAndTurn();
     const b=await grantAndTurn(200002,10);
     const queued=await queueResponse(a,"Synthetic obsolete response");
+    const draftState=createInitialBookingWorkflowState({conversationId:b.conversation.id});
+    const draftGrant=await consentRepo.find(b.identity.id);
+    await database.pool.query("INSERT INTO bookai_agent_workflow_states(conversation_id,consent_epoch,automation_generation,workflow_type,workflow_id,state_json,last_turn_id,updated_at) VALUES($1,$2,'0','booking',$3,$4,$5,$6)",
+      [b.conversation.id,String(draftGrant.lastCommandSequence),draftState.workflowId,draftState,b.turnId,draftState.updatedAt]);
     const runtimeEnv={...env,NODE_ENV:"test",PERSISTENCE_DRIVER:"postgres",TEST_DATABASE_URL:process.env.TEST_DATABASE_URL,
       DATABASE_SSL:"disable",MESSAGING_IDENTITY_ENCRYPTION_KEY:Buffer.alloc(32,17).toString("base64")};
     const runtime=await createRuntime({env:runtimeEnv,pool:database.pool,ownPool:false,telegramCustomerFetch:async()=>{throw new Error("No external calls");}});
@@ -628,9 +632,42 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
       const read=await request(overview,{cookie:viewer});
       assert.equal(read.status,200);
       assert.equal(read.body.conversations.length,2);
+      assert.equal(read.body.drafts.length,1);
+      assert.equal(read.body.drafts[0].workflowId,draftState.workflowId);
+      assert.equal(read.body.drafts[0].scopeMatches,true);
+      assert.equal(Object.hasOwn(read.body.drafts[0],"state_json"),false);
       assert.ok(read.body.failures.some(item=>item.kind==="operator_notification"&&item.recordId===notification.notificationId&&item.category==="operator_failure"));
       assert.doesNotMatch(JSON.stringify(read.body),/fixture_sensitive_detail|100400001/);
       assert.doesNotMatch(JSON.stringify(read.body),/Synthetic status inquiry|Synthetic obsolete response|200001|200002|recipient|token|ciphertext/i);
+      const failure=read.body.failures.find(item=>item.recordId===notification.notificationId);
+      assert.equal(failure.reviewedAt,null);
+      const reviewPath="/api/staff/ai/failures/review";
+      const review={operationId:randomUUID(),kind:failure.kind,recordId:failure.recordId,expectedRevision:failure.revision};
+      for(const cookie of [viewer,support])assert.equal((await request(reviewPath,{cookie,method:"POST",body:review})).status,403);
+      assert.equal((await request(reviewPath,{method:"POST",body:review})).status,401);
+      assert.equal((await request(reviewPath,{cookie:operator,method:"POST",body:{...review,recordId:randomUUID()}})).status,404);
+      const firstReview=await request(reviewPath,{cookie:operator,method:"POST",body:review});
+      assert.equal(firstReview.status,200);
+      assert.equal(firstReview.body.duplicate,false);
+      const replayReview=await request(reviewPath,{cookie:operator,method:"POST",body:review});
+      assert.equal(replayReview.status,200);
+      assert.equal(replayReview.body.duplicate,true);
+      assert.equal((await request(reviewPath,{cookie:operator,method:"POST",body:{...review,recordId:randomUUID()}})).status,409);
+      assert.equal((await request(overview,{cookie:viewer})).body.failures.find(item=>item.recordId===failure.recordId).reviewedAt,firstReview.body.reviewedAt);
+      assert.equal((await database.pool.query("SELECT status FROM escalation_ticket_notifications WHERE id=$1",[failure.recordId])).rows[0].status,"failed");
+      assert.equal((await runtime.services.escalation.getTicket({ticketId:ticket.ticketId,conversationId:a.conversation.id})).status,"pending");
+      // A later revision is not automatically reviewed and the stale command cannot acknowledge it.
+      await database.pool.query("UPDATE escalation_ticket_notifications SET updated_at=updated_at+interval '1 second' WHERE id=$1",[failure.recordId]);
+      const updatedFailure=(await request(overview,{cookie:viewer})).body.failures.find(item=>item.recordId===failure.recordId);
+      assert.notEqual(updatedFailure.revision,failure.revision);
+      assert.equal(updatedFailure.reviewedAt,null);
+      assert.equal((await request(reviewPath,{cookie:operator,method:"POST",body:{...review,operationId:randomUUID()}})).status,409);
+      assert.equal((await database.pool.query("SELECT count(*)::int AS count FROM bookai_failure_reviews")).rows[0].count,1);
+      const concurrentReviews=await Promise.all([randomUUID(),randomUUID()].map(operationId=>request(reviewPath,{cookie:operator,method:"POST",
+        body:{...review,operationId,expectedRevision:updatedFailure.revision}})));
+      assert.deepEqual(concurrentReviews.map(item=>item.status).sort(),[200,409]);
+      assert.equal((await database.pool.query("SELECT count(*)::int AS count FROM bookai_failure_reviews")).rows[0].count,2);
+
       const lab="/api/staff/ai/lab";
       assert.equal((await request(lab,{cookie:viewer,method:"POST",body:{scenario:"sdk_status"}})).status,403);
       const countsBefore=await database.pool.query("SELECT count(*) FROM local_agent_runs");
