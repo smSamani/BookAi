@@ -379,6 +379,24 @@ function safeOutput(state) {
   });
 }
 
+/** Deterministic direct executor used by the BookAi SDK orchestration path. */
+export async function advanceStatusWorkflow({ normalizedTurn, previousState = null, workflowId, gateway, config, clock = () => new Date() } = {}) {
+  if (!config?.enabled || typeof gateway?.invoke !== "function") throw new StatusFlowError("STATUS_FLOW_DISABLED", "The status flow is unavailable.");
+  const turn = normalizedTurnSchema.parse(normalizedTurn);
+  let workflow = previousState ? assertStatusWorkflowState(previousState)
+    : createInitialStatusWorkflowState({ conversationId: turn.conversationId, workflowId: workflowId || turn.id, flowVersion: config.flowVersion, inactivityTtlMs: config.inactivityTtlMs, clock });
+  if (workflow.conversationId !== turn.conversationId) throw new StatusFlowError("STATUS_FLOW_CONVERSATION_MISMATCH", "The status workflow does not match this conversation.");
+  const context = { gateway, config, clock };
+  workflow = applyStatusTurn(workflow, extractStatusInput(projectStatusTurn(turn)), config, clock);
+  for (let index = 0; index < 4; index++) {
+    workflow = determineNextRequirement({ workflow, latestTurn: turn }, context).workflow;
+    if (workflow.nextStep === "WAIT") return safeOutput(workflow);
+    if (workflow.nextStep !== "LOOKUP") break;
+    workflow = (await performStatusLookup({ workflow, latestTurn: turn }, context)).workflow;
+  }
+  throw new StatusFlowError("STATUS_FLOW_STEP_LIMIT", "The status flow exceeded its step limit.");
+}
+
 export function createStatusConversationFlow({ gateway, checkpointer = false, config, clock = () => new Date() } = {}) {
   const flowConfig = config || { enabled: false };
   const graph = createStatusConversationGraph({ gateway, checkpointer, config: flowConfig, clock });

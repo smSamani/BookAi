@@ -80,7 +80,7 @@ export function createPostgresTelegramConsentRepository({ executor } = {}) {
              OR message.metadata_json->>'consentEpoch' IS DISTINCT FROM consent.last_command_sequence::text
            )
          )
-       ${forUpdate ? "FOR UPDATE OF consent, conversation" : ""}`,
+       ${forUpdate ? "FOR NO KEY UPDATE OF consent, conversation" : ""}`,
       [requiredUuid(normalizedTurnId, "normalizedTurnId"), requiredUuid(conversationId, "conversationId"), NOTICE_VERSION],
     );
     const row = result.rows[0];

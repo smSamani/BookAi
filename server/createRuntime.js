@@ -19,6 +19,7 @@ import {
 } from "./config/runtime.js";
 import { createRuntimeSettings } from "./services/runtimeSettings.js";
 import { createPostgresStaffAuthService, createUnavailableStaffAuthService } from "./security/staffAuth.js";
+import { createPostgresTelegramConsentRepository } from "./repositories/postgres/postgresTelegramConsentRepository.js";
 import { createPostgresServiceAuthService, createUnavailableServiceAuthService } from "./security/serviceAuth.js";
 import { createQueueRuntime } from "./queues/runtime.js";
 import { createWhatsAppAdapter } from "./integrations/whatsapp/adapter.js";
@@ -432,6 +433,13 @@ export async function createRuntime({ env = process.env, driver, pool: suppliedP
       escalationService: escalation,
       telegramNotifier: telegramAdapter,
       normalizedTurnRepository: repositories.normalizedTurnRepository,
+      authorizeSource: async ({conversationId,normalizedTurnId}) => {
+        const conversation=await repositories.conversationRepository.findConversationById(conversationId);
+        const identity=conversation && await repositories.channelIdentityRepository.findChannelIdentityById(conversation.channelIdentityId);
+        if (!identity) return false;
+        if(identity.channel==="whatsapp") return true;
+        return identity.channel==="telegram" && Boolean(normalizedTurnId && await createPostgresTelegramConsentRepository({executor:pool}).loadTurnGrant({conversationId,normalizedTurnId}));
+      },
       queueRuntime,
     });
     escalationTimePolicy = createEscalationTimePolicyService({

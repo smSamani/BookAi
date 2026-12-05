@@ -27,7 +27,7 @@ export function createBookAiTurnRouter({ model, modelName, loadEligibility, clas
     async route({ normalizedTurn, abortSignal } = {}) {
       const turn = normalizedTurnSchema.parse(normalizedTurn);
       let record;
-      try { record = await loadEligibility({ conversationId: turn.conversationId }); }
+      try { record = await loadEligibility({ conversationId: turn.conversationId, normalizedTurnId: turn.id }); }
       catch { return Object.freeze({ route: "blocked", reason: "eligibility_unverified" }); }
       const eligibility = gateSchema.safeParse(record);
       if (!eligibility.success || eligibility.data.conversationId !== turn.conversationId) {

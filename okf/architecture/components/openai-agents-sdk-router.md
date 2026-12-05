@@ -21,6 +21,15 @@ sources:
   - id: sdk-tests
     resource: ../../../agent/tests/agents-sdk-router.test.js
     title: Synthetic explicit model tests through actual SDK Runner
+  - id: durable-fixture
+    resource: ../../../server/services/bookAiTurnProcessor.js
+    title: Persisted fixture consumer
+  - id: workflow-migration
+    resource: ../../../server/db/migrations/0026_bookai_agent_workflow_state.sql
+    title: Scoped workflow and per-turn checkpoints
+  - id: scenario
+    resource: ../../../server/tests/telegram-customer-ingress.test.js
+    title: Local Core and Telegram orchestration scenario
   - id: adr-013
     resource: ../../../docs/architecture/decisions/ADR-013-openai-agents-sdk-orchestration.md
     title: Accepted SDK migration direction
@@ -30,6 +39,14 @@ BookAi's target primary orchestration uses the official Agents SDK. The imported
 
 The SDK provider accepts a bounded projected intent input and reapplies classifier text redaction and sends only language and content parts without provenance IDs. An explicit Model implementation must be supplied; there is no default-provider fallback. The fixed Agent has zero tools and handoffs and strict two-field structured output. A Runner executes at most one turn with tracing disabled and sensitive tracing excluded. No SDK session or model-controlled state is persisted.
 
-The turn router requires an application-owned eligibility loader returning the exact conversation ID, consent and automation permission. Missing, mismatched, withdrawn or paused data blocks before classification. Deterministic rules have precedence, and security-boundary, malformed and unusable-content outcomes cannot fall through to a model. Unknown or invalid model decisions degrade to the existing unknown/clarification boundary. This module does not create bookings, persist consent, handle escalations, send traffic or register a worker. Durable integration and consent management are pending.
+The turn router requires an application-owned eligibility loader returning the exact conversation ID, consent and automation permission. Missing, mismatched, withdrawn or paused data blocks before classification. Deterministic rules have precedence, and security-boundary, malformed and unusable-content outcomes cannot fall through to a model. Unknown or invalid model decisions degrade to the existing unknown/clarification boundary. This module does not create bookings, persist consent, handle escalations, send traffic or register a worker. The fixture consumer below integrates durable consent and Core API workflows; the router remains side-effect free.
 
 The direct SDK tests use a synthetic Model and the real Runner; no network model or tracing calls are authorized. Official @openai/agents-core dependency pin 0.21.0 is required by current audit evidence; revalidate before upgrading.
+
+## Durable fixture turn consumer (M3a)
+
+The fixture-only `server/services/bookAiTurnProcessor.js` consumes finalized customer Telegram turns in the generated test schema. A bounded scan and per-conversation advisory lock serialize ready turns. Migration 0026 persists immutable per-turn route decisions, exact response checkpoints and at most three attempts; domain workflow state is keyed by conversation, consent epoch and workflow type. Booking, status and guidance call existing deterministic transition functions directly, **not** a LangGraph graph. The SDK supplies only bounded classification; Core API tools and approved knowledge retain authority. Legacy standalone Graph exports remain for backward compatibility, not in the new execution path.
+
+Every member of a turn must belong to the current Telegram consent grant and active conversation. Booking creation requires the existing deterministic confirmation plus the exact reviewed workflow version accepted by the mock provider, with all confirmation membership sequences later than the accepted review. Consent and conversation row locks serialize booking and ticket submission against changes; a submission already accepted cannot be undone by a later withdrawal. A persisted route and language policy cannot be reclassified after failure. The state and exact directive checkpoint are committed atomically; a submitted response is recognized from the exact completed response run and matching canonical Outbox. An unsent escalation checkpoint alone may refresh to the current operator ticket version; already submitted messages are never replaced. Stable Core idempotency permits retry when Core accepted booking but the checkpoint failed. Operator dispatch checks source eligibility before loading text and immediately before mock provider submission. Human and unsupported guidance escalation use durable tickets while the guidance safety response stays intact.
+
+The real isolated PostgreSQL and local authenticated Core API fixture scenario covers normal and premature confirmation, crash before/after Outbox and after Core acceptance, changing model decisions during retries, synthetic guidance and human escalation, and pause. No ambient model, provider, credentials, production scheduler or deployment. Currently the fixture processor is constructed explicitly and scanned by the scenario; automatic lifecycle integration, permanent failed-turn recovery, production enrollment and the full AI Operations interface remain open.

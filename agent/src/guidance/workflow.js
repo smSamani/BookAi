@@ -278,6 +278,24 @@ function safeOutput(state) {
   });
 }
 
+/** Deterministic direct executor; approved knowledge remains authoritative. */
+export async function advanceRepairGuidanceWorkflow({ normalizedTurn, previousState = null, workflowId, knowledgeGateway, config, clock = () => new Date() } = {}) {
+  if (!config?.enabled || typeof knowledgeGateway?.getApprovedGuidance !== "function") throw new RepairGuidanceError("REPAIR_GUIDANCE_FLOW_DISABLED", "The guidance flow is unavailable.");
+  const turn = normalizedTurnSchema.parse(normalizedTurn);
+  let workflow = previousState ? assertRepairGuidanceState(previousState)
+    : createInitialRepairGuidanceWorkflowState({ conversationId: turn.conversationId, workflowId: workflowId || turn.id, flowVersion: config.flowVersion, inactivityTtlMs: config.inactivityTtlMs, clock });
+  if (workflow.conversationId !== turn.conversationId) throw new RepairGuidanceError("REPAIR_GUIDANCE_CONVERSATION_MISMATCH", "The guidance workflow does not match this conversation.");
+  const context = { knowledgeGateway, config, clock };
+  workflow = applyRepairGuidanceInput(workflow, extractRepairGuidanceInput(projectRepairGuidanceTurn(turn, { maxInputChars: config.maxInputChars })), { clock, maxSourceTurns: config.maxSourceTurns, maxCorrections: config.maxCorrections });
+  for (let index = 0; index < 4; index++) {
+    workflow = determineNextRequirement({ workflow, latestTurn: turn }, context).workflow;
+    if (workflow.nextStep === "WAIT") return safeOutput(workflow);
+    if (workflow.nextStep !== "RETRIEVE") break;
+    workflow = (await retrieveGuidance({ workflow, latestTurn: turn }, context)).workflow;
+  }
+  throw new RepairGuidanceError("REPAIR_GUIDANCE_STEP_LIMIT", "The guidance flow exceeded its step limit.");
+}
+
 export function createRepairGuidanceFlow({ knowledgeGateway, checkpointer = false, config, clock = () => new Date() } = {}) {
   const flowConfig = config || { enabled: false };
   const graph = createRepairGuidanceGraph({ knowledgeGateway, checkpointer, config: flowConfig, clock });

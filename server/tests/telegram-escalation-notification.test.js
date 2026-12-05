@@ -218,7 +218,7 @@ function fakeTurnRepository(ticket, body = "I need help with an unknown repair q
   };
 }
 
-function buildService({ ticket = ticketFixture(), notifier, existingNotification, config = serviceConfig(), clock = () => CLOCK_START, body } = {}) {
+function buildService({ ticket = ticketFixture(), notifier, existingNotification, config = serviceConfig(), clock = () => CLOCK_START, body, authorizeSource } = {}) {
   const queueRuntime = fakeQueueRuntime();
   const notificationRepository = fakeNotificationRepository(ticket, { existing: existingNotification });
   const escalationService = fakeEscalationService(ticket);
@@ -228,6 +228,7 @@ function buildService({ ticket = ticketFixture(), notifier, existingNotification
     escalationService,
     telegramNotifier: notifier || { async sendEscalationNotification() { return { provider: "telegram", messageId: "42", chatId: CHAT_ID, accepted: true }; } },
     normalizedTurnRepository: fakeTurnRepository(ticket, body),
+    authorizeSource,
     queueRuntime,
     clock,
     workerOwner: "fixture-worker",
@@ -284,6 +285,18 @@ describe("P7-T04 Telegram escalation notification contracts", () => {
     assert.equal(escalationService.calls.length, 1);
     assert.equal(calls.length, 1);
     assert.match(calls[0].text, /New BookAi escalation/);
+  });
+
+  test("rechecks trusted source authorization before provider submission", async () => {
+    let checks=0,sends=0;
+    const {service,ticket,notificationRepository}=buildService({
+      authorizeSource:async scope=>{assert.equal(scope.conversationId,ticket.conversationId);return ++checks===1;},
+      notifier:{async sendEscalationNotification(){sends++;throw new Error("No send expected");}},
+    });
+    await service.schedule({ticketId:ticket.ticketId,conversationId:ticket.conversationId});
+    assert.equal((await service.process(notificationRepository.notification.notificationId)).outcome,"failed");
+    assert.equal(checks,2);
+    assert.equal(sends,0);
   });
 
   test("does not resend a completed notification or a P7-T03 reused ticket", async () => {

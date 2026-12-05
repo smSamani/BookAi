@@ -1,0 +1,337 @@
+import { z } from "zod";
+import { languagePolicyResultSchema } from "../../shared/contracts/customerLanguage.js";
+import { intentClassifierResultSchema } from "../../shared/contracts/intentClassification.js";
+import { createHash } from "node:crypto";
+import { normalizedTurnSchema } from "../../shared/contracts/multimodal.js";
+import { bookingWorkflowStateSchema, bookingDirectiveSchema } from "../../shared/contracts/bookingConversation.js";
+import { statusWorkflowStateSchema, statusDirectiveSchema } from "../../shared/contracts/statusConversation.js";
+import { repairGuidanceStateSchema, repairGuidanceDirectiveSchema } from "../../shared/contracts/repairGuidance.js";
+import { createEscalationFollowUpDirective, escalationFollowUpDirectiveSchema } from "../../shared/contracts/escalationFollowUp.js";
+import { projectBookingTurn, extractBookingInput, selectDeviceFromText, selectIssuesFromText } from "../../agent/src/booking/input.js";
+import { extractStatusInput } from "../../agent/src/status/input.js";
+import { extractRepairGuidanceInput } from "../../agent/src/guidance/input.js";
+import { createBookAiTurnRouter } from "../../agent/src/orchestration/bookAiTurnRouter.js";
+import { advanceBookingWorkflow } from "../../agent/src/booking/workflow.js";
+import { advanceStatusWorkflow } from "../../agent/src/status/workflow.js";
+import { advanceRepairGuidanceWorkflow } from "../../agent/src/guidance/workflow.js";
+import { resolveBookingFlowConfig } from "../../agent/src/booking/config.js";
+import { resolveStatusFlowConfig } from "../../agent/src/status/config.js";
+import { resolveRepairGuidanceConfig } from "../../agent/src/guidance/config.js";
+import { createCustomerResponseFlow, createCustomerResponseRequest } from "../../agent/src/response/flow.js";
+import { attachCustomerLanguageMetadata } from "../../agent/src/language/policy.js";
+import { evaluateUnknownAnswerPolicy } from "../../agent/src/policies/unknownAnswerPolicy.js";
+import { createTicketQuestionFingerprint } from "./ticketQuestionFingerprint.js";
+import { createPostgresTelegramConsentRepository } from "../repositories/postgres/postgresTelegramConsentRepository.js";
+import { withTransaction } from "../db/transaction.js";
+import { assertGeneratedTestSchema } from "../db/testSafety.js";
+
+const configs = Object.freeze({
+  booking: resolveBookingFlowConfig({ env: { BOOKING_FLOW_ENABLED: "true" } }),
+  status: resolveStatusFlowConfig({ env: { STATUS_FLOW_ENABLED: "true" } }),
+  repair_guidance: resolveRepairGuidanceConfig({ env: { REPAIR_GUIDANCE_ENABLED: "true" } }),
+});
+const stateSchemas = Object.freeze({ booking: bookingWorkflowStateSchema, status: statusWorkflowStateSchema, repair_guidance: repairGuidanceStateSchema, repairGuidanceDirectiveSchema });
+const terminal = {
+  booking: new Set(["completed", "cancelled"]),
+  status: new Set(["completed", "cancelled", "expired"]),
+  repair_guidance: new Set(["ready", "escalation_required", "cancelled", "failed", "expired"]),
+};
+const routeSchema = z.strictObject({ type: z.enum(["booking","status","repair_guidance","human_help","unknown"]),
+  classification: intentClassifierResultSchema, policy: languagePolicyResultSchema });
+const resultSchema = z.discriminatedUnion("type", [
+  ...Object.entries({ booking:bookingDirectiveSchema, status:statusDirectiveSchema, repair_guidance:repairGuidanceDirectiveSchema,
+    escalation_follow_up:escalationFollowUpDirectiveSchema }).map(([type,directive]) => z.strictObject({
+      type:z.literal(type), workflowId:z.string().uuid(), workflowVersion:z.number().int().nonnegative(), directive,
+    })),
+  z.strictObject({type:z.literal("no_response")}),
+]);
+function isWorkflowFollowUp(type,state,turn) {
+  if(type==="booking"){
+    const input=extractBookingInput(projectBookingTurn(turn));
+    return Boolean(input.explicitConfirmation||input.cancelled||input.correction||input.deviceQuery||input.serviceMode||input.serviceModeAmbiguous||
+      input.postcode||input.email||input.phone||input.name||input.requestedDate||input.requestedWindow||
+      selectDeviceFromText(input.authoredText,state.device.candidateDevices).length||
+      selectIssuesFromText(input.authoredText,state.issues.availableIssues).length);
+  }
+  if(type==="status"){
+    const input=extractStatusInput(turn);
+    return Boolean(input.reference||input.correction||input.retryRequested||input.cancelled);
+  }
+  const input=extractRepairGuidanceInput(turn);
+  return Boolean(input.deviceCategory||input.issueScope||input.safetyCorrection||input.cancelled||input.correction);
+}
+const HARD_POLICY = new Set(["SECURITY_BOUNDARY", "PROMPT_INJECTION", "CONTENT_UNUSABLE", "EMPTY_INPUT", "MALFORMED_INPUT"]);
+
+/** Fixture-only persisted customer-turn consumption. The SDK decides routing,
+ * deterministic application functions execute authority-bearing workflows. */
+export function createBookAiTurnProcessor({ pool, repositories, model, modelName, gateway, knowledgeGateway,
+  customerResponseOutbox, conversationLanguage, ticketDeduplication, escalation, approvedGuidanceResolver,
+  clock = () => new Date() } = {}) {
+  if (!pool?.connect || !repositories?.normalizedTurnRepository || !gateway?.invoke || !model
+    || !knowledgeGateway?.getApprovedGuidance || !customerResponseOutbox?.enqueue
+    || !conversationLanguage?.resolveForTurn || !ticketDeduplication?.process || !escalation?.getTicket) {
+    throw new TypeError("Explicit fixture model, typed gateways and durable BookAi services are required.");
+  }
+  // No model or tool gets the database executor.
+  const grants = createPostgresTelegramConsentRepository({ executor: pool });
+  const router = createBookAiTurnRouter({ model, modelName, loadEligibility: async ({ conversationId, normalizedTurnId }) => {
+    const grant = await grants.loadTurnGrant({ conversationId, normalizedTurnId });
+    return { conversationId, consentGranted: Boolean(grant), automationAllowed: Boolean(grant) };
+  } });
+
+  async function readStates(conversationId, epoch, executor = pool) {
+    const rows = await executor.query(
+      "SELECT workflow_type, state_json FROM bookai_agent_workflow_states WHERE conversation_id=$1 AND consent_epoch=$2 ORDER BY updated_at DESC, last_turn_id DESC",
+      [conversationId,epoch],
+    );
+    return Object.fromEntries(rows.rows.map(row => [row.workflow_type, stateSchemas[row.workflow_type].parse(row.state_json)]));
+  }
+
+  async function saveResult(turn, grant, result, state = null) {
+    const checkedResult = resultSchema.parse(result);
+    const type = checkedResult.type;
+    const checked = state ? stateSchemas[type].parse(state) : null;
+    if (checked && checked.conversationId !== turn.conversationId) throw new Error("Workflow scope mismatch.");
+    return withTransaction(pool, async client => {
+      const current = await createPostgresTelegramConsentRepository({ executor: client }).loadTurnGrant({
+        conversationId: turn.conversationId, normalizedTurnId: turn.id, forUpdate: true,
+      });
+      if (current?.consentEpoch !== grant.consentEpoch) throw new Error("Grant changed before workflow persistence.");
+      if (checked) await client.query(
+        `INSERT INTO bookai_agent_workflow_states(conversation_id, consent_epoch, workflow_type, workflow_id, state_json, last_turn_id, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)
+         ON CONFLICT (conversation_id, consent_epoch, workflow_type) DO UPDATE SET
+           workflow_id=EXCLUDED.workflow_id, state_json=EXCLUDED.state_json, last_turn_id=EXCLUDED.last_turn_id, updated_at=EXCLUDED.updated_at`,
+        [turn.conversationId,grant.consentEpoch,type,checked.workflowId,checked,turn.id,new Date(clock()).toISOString()],
+      );
+      const recorded = await client.query("UPDATE normalized_turns SET bookai_result_json=$2 WHERE id=$1 AND bookai_result_json IS NULL RETURNING id",[turn.id,checkedResult]);
+      if (!recorded.rowCount) throw new Error("Turn result already persisted.");
+    });
+  }
+
+  function scopedGateway(turn, grant, priorBooking) {
+    return Object.freeze({ enabled: true, async invoke(tool, input, context) {
+      if (context?.conversationId !== turn.conversationId || context?.normalizedTurnId !== turn.id) {
+        return { ok: false, error: { code: "TOOL_CONTEXT_INVALID", retryable: false } };
+      }
+      const scope = { conversationId: turn.conversationId, normalizedTurnId: turn.id };
+      if (tool === "create_booking") {
+        // Serialize opt-out/pause against this already-confirmed booking submission.
+        return withTransaction(pool, async client => {
+          const current = await createPostgresTelegramConsentRepository({ executor: client }).loadTurnGrant({ ...scope, forUpdate: true });
+          if (current?.consentEpoch !== grant.consentEpoch) return { ok: false, error: { code: "TOOL_CONTEXT_INVALID", retryable: false } };
+          if (!context.confirmedOperation || !["awaiting_confirmation","failed"].includes(priorBooking?.status) || !priorBooking.review
+            || priorBooking.workflowId !== context.invocationId) {
+            return { ok: false, error: { code: "BOOKING_CONFIRMATION_REQUIRED", retryable: false } };
+          }
+          // A confirmation must be authored after an accepted review of the exact current version.
+          const proof = await client.query(
+            `SELECT MIN(outbox.provider_message_sequence)::text AS review_sequence
+             FROM local_agent_runs run JOIN outbox_messages outbox ON outbox.id=run.outbox_message_id
+             JOIN messages message ON message.id=outbox.message_id
+             WHERE run.conversation_id=$1 AND run.workflow_id=$2 AND run.workflow_version=$3
+               AND run.directive='SHOW_BOOKING_REVIEW' AND outbox.channel='telegram'
+               AND outbox.status IN ('sent','delivered','read') AND message.metadata_json->>'consentEpoch'=$4`,
+            [turn.conversationId,priorBooking.workflowId,priorBooking.review.reviewVersion,grant.consentEpoch],
+          );
+          const reviewSequence = Number(proof.rows[0]?.review_sequence);
+          const membership = await client.query(
+            `SELECT message.metadata_json->>'channelSequence' AS sequence
+             FROM normalized_turn_memberships member JOIN messages message ON message.id=member.message_id
+             WHERE member.normalized_turn_id=$1`, [turn.id],
+          );
+          if (!Number.isSafeInteger(reviewSequence) || reviewSequence < 1 || !membership.rowCount ||
+            !membership.rows.every(row => Number.isSafeInteger(Number(row.sequence)) && Number(row.sequence)>reviewSequence)) {
+            return { ok: false, error: { code: "BOOKING_CONFIRMATION_REQUIRED", retryable: false } };
+          }
+          return gateway.invoke(tool, input, context);
+        });
+      }
+      const current = await grants.loadTurnGrant(scope);
+      if (current?.consentEpoch !== grant.consentEpoch) return { ok: false, error: { code: "TOOL_CONTEXT_INVALID", retryable: false } };
+      return gateway.invoke(tool, input, context);
+    } });
+  }
+
+  async function finish(client, turnId, status, failureCode = null) {
+    const at = new Date(clock()).toISOString();
+    await client.query("UPDATE normalized_turns SET status=$2, failure_code=$3, completed_at=$4, updated_at=$4 WHERE id=$1 AND status='processing'", [turnId,status,failureCode,at]);
+  }
+
+  async function verifyFixtureSchema(executor = pool) {
+    const schema = await executor.query("SELECT current_schema() AS schema");
+    assertGeneratedTestSchema(schema.rows[0]?.schema);
+  }
+
+  async function processReadyTurn(turnId) {
+    await verifyFixtureSchema();
+    const turnRow = await repositories.normalizedTurnRepository.findById(turnId);
+    if (!turnRow || !["ready","processing"].includes(turnRow.status)) return { outcome: "noop" };
+    const lock = await pool.connect();
+    let locked = false;
+    try {
+      await verifyFixtureSchema(lock);
+      const claimed = await lock.query("SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS locked", [`bookai-agent:${turnRow.conversationId}`]);
+      locked = claimed.rows[0]?.locked === true;
+      if (!locked) return { outcome: "busy" };
+      const update = await lock.query(
+        `UPDATE normalized_turns turn SET status='processing', processing_started_at=$2, updated_at=$2,
+           bookai_attempt_count=bookai_attempt_count+1
+         WHERE turn.id=$1 AND turn.status IN ('ready','processing') AND turn.bookai_attempt_count < 3
+           AND EXISTS (SELECT 1 FROM conversations conversation JOIN channel_identities identity ON identity.id=conversation.channel_identity_id
+             WHERE conversation.id=turn.conversation_id AND identity.channel='telegram')
+           AND NOT EXISTS (
+           SELECT 1 FROM normalized_turns prior WHERE prior.conversation_id=turn.conversation_id
+             AND prior.status IN ('ready','processing') AND (prior.created_at,prior.id)<(turn.created_at,turn.id)
+         ) RETURNING turn.id`, [turnId,new Date(clock()).toISOString()],
+      );
+      if (!update.rowCount) {
+        const exhausted = await lock.query(
+          `UPDATE normalized_turns turn SET status='failed', failure_code='bookai_attempts_exhausted', completed_at=$2, updated_at=$2
+           WHERE turn.id=$1 AND turn.status='processing' AND turn.bookai_attempt_count>=3
+             AND EXISTS (SELECT 1 FROM conversations conversation JOIN channel_identities identity ON identity.id=conversation.channel_identity_id
+               WHERE conversation.id=turn.conversation_id AND identity.channel='telegram')
+           RETURNING turn.id`, [turnId,new Date(clock()).toISOString()],
+        );
+        return { outcome: exhausted.rowCount ? "failed" : "deferred" };
+      }
+      const scope = { conversationId: turnRow.conversationId, normalizedTurnId: turnId };
+      const grant = await grants.loadTurnGrant(scope);
+      if (!grant) { await finish(lock, turnId, "failed", "consent_scope_blocked"); return { outcome: "blocked" }; }
+      const parts = await repositories.normalizedTurnRepository.listParts(turnId);
+      let turn = normalizedTurnSchema.parse({ id: turnId, conversationId: turnRow.conversationId,
+        processingBatchId: turnRow.processingBatchId, parts: parts.map(p => p.contract),
+        createdAt: turnRow.createdAt, replyReference: null, languageHint: null, channel: "telegram", metadata: {} });
+      const record = (await lock.query("SELECT bookai_route_json, bookai_result_json FROM normalized_turns WHERE id=$1",[turnId])).rows[0];
+      let decision = record.bookai_route_json ? routeSchema.parse(record.bookai_route_json) : null;
+      const policy=decision?.policy || (await conversationLanguage.resolveForTurn({conversationId:turn.conversationId,normalizedTurn:turn})).policy;
+      turn=attachCustomerLanguageMetadata(turn,policy);
+      const states = await readStates(turn.conversationId, grant.consentEpoch);
+      if (!decision) {
+        const routing = await router.route({ normalizedTurn: turn });
+        if (routing.route === "blocked") { await finish(lock, turnId, "failed", "consent_scope_blocked"); return { outcome: "blocked" }; }
+        let type = routing.route;
+        // Continue an explicit temporary status lookup before the preserved booking draft.
+        if (type === "unknown" && !routing.classification.reasonCodes.some(code => HARD_POLICY.has(code))) {
+          for (const candidate of Object.keys(states)) {
+            if (states[candidate] && !terminal[candidate].has(states[candidate].status) && isWorkflowFollowUp(candidate,states[candidate],turn)) { type = candidate; break; }
+          }
+        }
+        decision=routeSchema.parse({type, classification:routing.classification,policy});
+        await withTransaction(pool, async client => {
+          const current=await createPostgresTelegramConsentRepository({executor:client}).loadTurnGrant({...scope,forUpdate:true});
+          if(current?.consentEpoch!==grant.consentEpoch) throw new Error("Grant changed before route persistence.");
+          const saved=await client.query("UPDATE normalized_turns SET bookai_route_json=$2 WHERE id=$1 AND bookai_route_json IS NULL RETURNING id",[turnId,decision]);
+          if(!saved.rowCount) throw new Error("Route already bound.");
+        });
+      }
+      const question=parts.map(p=>p.contract?.type==="text"?p.contract.text:"").filter(Boolean).join(" ");
+      async function escalateIfNeeded({guidanceOutcome=null,sourceWorkflowId=null}={}){
+        const input={conversationId:turn.conversationId,sourceTurnId:turn.id,sourceWorkflowId,
+          sourceRunId:null,intentClassification:decision.classification,workflowContext:null,language:policy.locale,
+          contentTrust:question?"customer_authored":"none",guidanceOutcome};
+        const policyDecision=evaluateUnknownAnswerPolicy(input);
+        if(policyDecision.action!=="escalate") return null;
+        const fingerprint=createHash("sha256").update(`${grant.consentEpoch}:${createTicketQuestionFingerprint({question,category:policyDecision.category,language:policy.locale})}`).digest("hex");
+        return withTransaction(pool,async client=>{
+          const current=await createPostgresTelegramConsentRepository({executor:client}).loadTurnGrant({...scope,forUpdate:true});
+          if(current?.consentEpoch!==grant.consentEpoch) throw new Error("Grant changed before ticket creation.");
+          const result=await ticketDeduplication.process({...input,normalizedQuestionFingerprint:fingerprint,createOperationId:turn.id});
+          if(!result.ticket||!["pending","notified","answered","delivery_pending"].includes(result.ticket.status)) throw new Error("Escalation could not be scheduled.");
+          return result.ticket;
+        });
+      }
+      let checkpoint=record.bookai_result_json ? resultSchema.parse(record.bookai_result_json) : null;
+      if (!checkpoint) {
+        const type=decision.type;
+        const scoped=scopedGateway(turn,grant,states.booking);
+        if (stateSchemas[type]) {
+          let previousState=states[type]||null;
+          if(previousState&&terminal[type].has(previousState.status)&&previousState.lastAppliedTurnId!==turn.id) previousState=null;
+          const args={normalizedTurn:turn,previousState,gateway:scoped,config:configs[type],clock,knowledgeGateway};
+          const result=type==="booking" ? await advanceBookingWorkflow(args)
+            : type==="status" ? await advanceStatusWorkflow(args) : await advanceRepairGuidanceWorkflow(args);
+          checkpoint={type,workflowId:result.state.workflowId,workflowVersion:result.state.version,directive:result.directive};
+          // Preserve the fixed safety response instead of replacing it with a generic follow-up.
+          if(type==="repair_guidance") await escalateIfNeeded({guidanceOutcome:result.directive,sourceWorkflowId:result.state.workflowId});
+          await saveResult(turn,grant,checkpoint,result.state);
+        } else {
+          const ticket=await escalateIfNeeded();
+          if(!ticket) checkpoint={type:"no_response"};
+          else {
+            const workflowId=ticket.ticketId,workflowVersion=ticket.stateVersion;
+            checkpoint={type:"escalation_follow_up",workflowId,workflowVersion,directive:createEscalationFollowUpDirective({
+              conversationId:turn.conversationId,ticketId:workflowId,ticketState:ticket.status,stateVersion:workflowVersion,locale:policy.locale})};
+          }
+          await saveResult(turn,grant,checkpoint);
+        }
+      }
+      if(checkpoint.type==="no_response"){await finish(lock,turnId,"completed");return {outcome:"no_automated_response"};}
+      // A linked completed run with the exact source, directive and Outbox is
+      // evidence of atomic submission, not merely an execution of the workflow.
+      const existing=await lock.query(
+        `SELECT run.run_id FROM local_agent_runs run
+         JOIN outbox_messages outbox ON outbox.id=run.outbox_message_id AND outbox.conversation_id=run.conversation_id AND outbox.channel=run.channel
+         JOIN messages message ON message.id=outbox.message_id AND message.conversation_id=run.conversation_id
+         WHERE run.source_turn_id=$1 AND run.conversation_id=$2 AND run.workflow_id=$3 AND run.workflow_version=$4
+           AND run.workflow_type=$5 AND run.directive=$6 AND run.response_request_id=$1 AND run.response_id IS NOT NULL
+           AND run.channel='telegram' AND run.route='customer_response' AND run.status='completed'
+           AND message.metadata_json->>'consentEpoch'=$7 AND message.metadata_json->>'sourceTurnId'=$1::text
+           AND message.metadata_json->>'responseId'=run.response_id::text`,
+        [turnId,turn.conversationId,checkpoint.workflowId,checkpoint.workflowVersion,checkpoint.type,
+          checkpoint.type==="escalation_follow_up"?checkpoint.directive.responseKey:checkpoint.directive.action,grant.consentEpoch]);
+      if(existing.rowCount){await finish(lock,turnId,"completed");return {outcome:"completed",route:checkpoint.type};}
+      // Operator progress can supersede an unsent follow-up. Do not replace a
+      // submitted response, but refresh its checkpoint to the active ticket.
+      if(checkpoint.type==="escalation_follow_up"){
+        const ticket=await escalation.getTicket({ticketId:checkpoint.workflowId,conversationId:turn.conversationId});
+        if(!ticket) throw new Error("Ticket unavailable.");
+        if(ticket.stateVersion!==checkpoint.workflowVersion){
+          const next=["pending","notified","answered","delivery_pending"].includes(ticket.status)
+            ? {type:checkpoint.type,workflowId:ticket.ticketId,workflowVersion:ticket.stateVersion,directive:createEscalationFollowUpDirective({
+              conversationId:turn.conversationId,ticketId:ticket.ticketId,ticketState:ticket.status,stateVersion:ticket.stateVersion,locale:policy.locale})}
+            : {type:"no_response"};
+          checkpoint=resultSchema.parse(next);
+          await withTransaction(pool,async client=>{
+            const current=await createPostgresTelegramConsentRepository({executor:client}).loadTurnGrant({...scope,forUpdate:true});
+            if(current?.consentEpoch!==grant.consentEpoch) throw new Error("Grant changed before ticket checkpoint refresh.");
+            await client.query("UPDATE normalized_turns SET bookai_result_json=$2 WHERE id=$1",[turnId,checkpoint]);
+          });
+          if(checkpoint.type==="no_response"){await finish(lock,turnId,"completed");return {outcome:"no_automated_response"};}
+        }
+      }
+      const {type,workflowId,workflowVersion,directive}=checkpoint;
+      const response = createCustomerResponseFlow({ config: { enabled: true }, enqueue: customerResponseOutbox.enqueue, approvedGuidanceResolver,
+        getCurrentWorkflowVersion: async ({ workflowType, workflowId: requestedId }) => {
+          if (workflowType === "escalation_follow_up") return (await escalation.getTicket({ ticketId: requestedId, conversationId: turn.conversationId }))?.stateVersion;
+          const stored = (await readStates(turn.conversationId, grant.consentEpoch))[workflowType];
+          return stored?.workflowId === requestedId ? stored.version : null;
+        } });
+      await response.submit(createCustomerResponseRequest({ conversationId: turn.conversationId, normalizedTurnId: turn.id,
+        channel: "telegram", workflowType: type, workflowId, workflowVersion, directive,
+        languagePolicyResult: policy, responseRequestId: turn.id }));
+      await finish(lock, turnId, "completed");
+      return { outcome: "completed", route: type };
+    } catch {
+      // Keep a claimed turn recoverable: repeat processing has stable Core and Outbox idempotency.
+      return { outcome: "deferred" };
+    } finally {
+      if (locked) await lock.query("SELECT pg_advisory_unlock(hashtextextended($1,0))", [`bookai-agent:${turnRow.conversationId}`]).catch(() => undefined);
+      lock.release();
+    }
+  }
+
+  async function scanOnce({ limit = 20 } = {}) {
+    await verifyFixtureSchema();
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new TypeError("Invalid scan limit.");
+    const result = await pool.query(
+      `SELECT turn.id FROM normalized_turns turn JOIN conversations conversation ON conversation.id=turn.conversation_id
+       JOIN channel_identities identity ON identity.id=conversation.channel_identity_id
+       WHERE identity.channel='telegram' AND turn.status IN ('ready','processing') ORDER BY turn.created_at,turn.id LIMIT $1`, [limit],
+    );
+    const outcomes = [];
+    for (const row of result.rows) outcomes.push(await processReadyTurn(row.id));
+    return outcomes;
+  }
+  return Object.freeze({ processReadyTurn, scanOnce });
+}

@@ -147,6 +147,7 @@ export function createTelegramEscalationNotificationService({
   escalationService,
   telegramNotifier,
   normalizedTurnRepository,
+  authorizeSource = async () => true,
   queueRuntime,
   logger,
   clock = () => new Date(),
@@ -333,6 +334,10 @@ export function createTelegramEscalationNotificationService({
     let ticket;
     try {
       ticket = await loadTicket(notification);
+      const scope = {conversationId:ticket.conversationId,normalizedTurnId:ticket.sourceTurnId};
+      if (!await authorizeSource(scope)) {
+        throw new TelegramEscalationNotificationError("TELEGRAM_ESCALATION_NOTIFICATION_SOURCE_UNAVAILABLE","The trusted source is unavailable.",{retryable:false});
+      }
       let text;
       if ((notification.kind || "initial") === "reminder") {
         text = reminderText(ticket, notification.reminderOrdinal);
@@ -342,6 +347,9 @@ export function createTelegramEscalationNotificationService({
           throw new TelegramEscalationNotificationError("TELEGRAM_ESCALATION_NOTIFICATION_SOURCE_UNAVAILABLE", "The trusted source turn is unavailable.", { retryable: false });
         }
         text = notificationText(ticket, context);
+      }
+      if (!await authorizeSource(scope)) {
+        throw new TelegramEscalationNotificationError("TELEGRAM_ESCALATION_NOTIFICATION_SOURCE_UNAVAILABLE","The trusted source is unavailable.",{retryable:false});
       }
       const providerResult = telegramSendResultSchema.parse(await telegramNotifier.sendEscalationNotification({ text }));
       const stored = await notificationRepository.markSent({

@@ -1,4 +1,10 @@
 import assert from "node:assert/strict";
+import { createTurnAssemblyService } from "../services/turnAssembly.js";
+import { resolveTurnAssemblyConfig } from "../config/turnAssembly.js";
+import { Usage } from "@openai/agents-core";
+import { createBookAiTurnProcessor } from "../services/bookAiTurnProcessor.js";
+import { createAgentToolGateway } from "../../agent/src/tools/gateway.js";
+import { resolveToolGatewayConfig } from "../../agent/src/tools/config.js";
 import { randomUUID } from "node:crypto";
 import { describe, it, beforeEach, afterEach } from "node:test";
 import { createIsolatedTestDatabase, probeTestDatabase } from "../db/testDatabase.js";
@@ -93,10 +99,16 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
        VALUES ($1,$2,$3,'ready',$4,$5,$5,$5,0,$4,$5,$5)`,
       [turnId, conversationId, randomUUID(), at, last],
     );
-    for (const [position, message] of messages.entries()) await database.pool.query(
+    for (const [position, message] of messages.entries()) { await database.pool.query(
       `INSERT INTO normalized_turn_memberships (normalized_turn_id, conversation_id, message_id, message_position, received_at)
        VALUES ($1,$2,$3,$4,$5)`, [turnId, conversationId, message.id, position, message.createdAt],
     );
+      await database.pool.query(
+        `INSERT INTO normalized_turn_parts(id,normalized_turn_id,conversation_id,message_id,source_message_id,sequence_number,part_type,part_json)
+         VALUES ($1,$2,$3,$1,$1,$4,'text',$5)`,
+        [message.id,turnId,conversationId,position,{id:message.id,type:"text",sequence:position,arrivalOrder:position,arrivedAt:message.createdAt,replyReference:null,metadata:{},text:message.body}],
+      );
+    }
     return turnId;
   }
 
@@ -112,6 +124,160 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
     await repos.conversationRepository.updateConversationActivity(fixture.conversation.id, { language: "en" });
     return { ...fixture, turnId, message };
   }
+
+  it("runs the SDK-routed durable customer workflow with a real fixture Core API", {timeout: 30000}, async () => {
+    const a = await grantAndTurn();
+    const runtimeEnv = {
+      ...env, NODE_ENV: "test", PERSISTENCE_DRIVER: "postgres", TEST_DATABASE_URL: process.env.TEST_DATABASE_URL,
+      DATABASE_SSL: "disable", MESSAGING_IDENTITY_ENCRYPTION_KEY: Buffer.alloc(32, 17).toString("base64"),
+    };
+    const runtime = await createRuntime({ env: runtimeEnv, pool: database.pool, ownPool: false,
+      telegramCustomerFetch: async () => { throw new Error("No external calls"); } });
+    const server = createServer({ runtime });
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    let gateway;
+    try {
+      const identity = await runtime.services.serviceAuth.createIdentity({
+        name: "bookai-fixture", description: "Synthetic durable workflow",
+        scopeIds: ["catalog.read","repair_issue.read","estimate.create","booking.create","booking.status.read"],
+      });
+      const credential = await runtime.services.serviceAuth.createCredential({ serviceIdentityId: identity.id,
+        expiresAt: new Date(Date.now()+3600000).toISOString() });
+      gateway = createAgentToolGateway({config:resolveToolGatewayConfig({env:{
+        NODE_ENV:"test",AGENT_TOOL_GATEWAY_ENABLED:"true",CORE_API_BASE_URL:`http://127.0.0.1:${server.address().port}`,
+        AGENT_SERVICE_IDENTITY_ID:identity.id,AGENT_SERVICE_TOKEN:credential.token,
+      }})});
+      let modelCalls=0, modelIntent="status";
+      const model={async getResponse() {
+        modelCalls++;
+        return {usage:new Usage({requests:1,inputTokens:10,outputTokens:5,totalTokens:15}),
+          output:[{type:"message",role:"assistant",status:"completed",content:[{type:"output_text",text:JSON.stringify({intent:modelIntent,confidence:0.9})}]}]};
+      }, async *getStreamedResponse(){throw new Error("No streaming");}};
+      let enqueueFault="before";
+      const responseOutbox={async enqueue(command){
+        if(enqueueFault==="before"){enqueueFault="after";throw new Error("Synthetic failure before enqueue");}
+        const result=await runtime.services.customerResponseOutbox.enqueue(command);
+        if(enqueueFault==="after"){enqueueFault=null;throw new Error("Synthetic failure after enqueue");}
+        return result;
+      }};
+      const processor=createBookAiTurnProcessor({pool:database.pool,repositories:repos,model,gateway,
+        knowledgeGateway:{async getApprovedGuidance(){throw new Error("Not expected");}},
+        customerResponseOutbox:responseOutbox,conversationLanguage:runtime.services.conversationLanguage,
+        ticketDeduplication:runtime.services.ticketDeduplication,escalation:runtime.services.escalation});
+      assert.deepEqual(await processor.scanOnce(),[{outcome:"deferred"}]);
+      modelIntent="booking";
+      assert.deepEqual(await processor.scanOnce(),[{outcome:"deferred"}]);
+      assert.deepEqual(await processor.scanOnce(),[{outcome:"completed",route:"status"}]);
+      assert.equal(modelCalls,1);
+      const runs=await database.pool.query("SELECT outbox_message_id,directive FROM local_agent_runs WHERE source_turn_id=$1",[a.turnId]);
+      assert.equal(runs.rowCount,1);
+      assert.equal(runs.rows[0].directive,"ASK_STATUS_REFERENCE");
+      assert.equal((await dispatcher.process(runs.rows[0].outbox_message_id)).outcome,"sent");
+      assert.equal(sends.at(-1).chat_id,"200001");
+      assert.deepEqual(await processor.processReadyTurn(a.turnId),{outcome:"noop"});
+      // A second chat completes a real Core API booking only after review delivery.
+      const user=200002;
+      await send(user,1,10,"/start");
+      const b=await noticeFor(user);
+      await dispatcher.process(b.consent.noticeOutboxId);
+      await send(user,3,11,"/consent");
+      await repos.conversationRepository.updateConversationActivity(b.conversation.id,{language:"en"});
+      modelIntent="booking";
+      let event=12;
+      let assemblyTime=Date.now();
+      const assembly=createTurnAssemblyService({pool:database.pool,repositories:repos,
+        queueRuntime:{async assertReady(){},getQueue(){return {async getJob(){return undefined;}};},async addJob(){}},
+        config:resolveTurnAssemblyConfig({env:{TURN_ASSEMBLY_ENABLED:"true"},queue:{enabled:true}}),
+        clock:()=>new Date(assemblyTime),
+      });
+      async function bookingTurn(text, deliver=true, expectDeferred=false) {
+        await send(user,(lastSequence.get(user)||0)+1,event++,text);
+        const messages=await repos.messageRepository.listMessagesForConversation(b.conversation.id);
+        const message=messages.filter(m=>m.direction==="inbound").at(-1);
+        assemblyTime=Math.max(Date.now(),assemblyTime);
+        const attached=await assembly.enqueueMessage({conversationId:b.conversation.id,messageId:message.id});
+        const turnId=attached.turn.id;
+        assemblyTime+=3000;
+        const finalized=await assembly.processJob({data:{normalizedTurnId:turnId}});
+        assert.equal(finalized.outcome,"finalized");
+        const processed=await processor.processReadyTurn(turnId);
+        if(expectDeferred){assert.deepEqual(processed,{outcome:"deferred"});return {turnId};}
+        assert.deepEqual(processed,{outcome:"completed",route:"booking"});
+        const run=(await database.pool.query("SELECT outbox_message_id,directive FROM local_agent_runs WHERE source_turn_id=$1",[turnId])).rows[0];
+        assert.ok(run);
+        if(deliver) assert.equal((await dispatcher.process(run.outbox_message_id)).outcome,"sent");
+        return {turnId,run};
+      }
+      let step=await bookingTurn("I need an iPhone 15 screen repair for pickup in 34000. My name is Fixture Customer and my phone is +900000000000",false);
+      modelIntent="unknown";
+      const answers={ASK_DEVICE_DISAMBIGUATION:"1",ASK_ISSUE:"screen repair",ASK_SERVICE_MODE:"pickup",ASK_POSTCODE:"34000",ASK_CUSTOMER_NAME:"My name is Fixture Customer",ASK_PHONE:"+900000000000"};
+      for(let i=0;i<6&&step.run.directive!=="SHOW_BOOKING_REVIEW";i++){
+        assert.ok(answers[step.run.directive],step.run.directive);
+        assert.equal((await dispatcher.process(step.run.outbox_message_id)).outcome,"sent");
+        step=await bookingTurn(answers[step.run.directive],false);
+      }
+      assert.equal(step.run.directive,"SHOW_BOOKING_REVIEW");
+      const count=async()=>Number((await database.pool.query("SELECT count(*) FROM bookings")).rows[0].count);
+      assert.equal(await count(),0);
+      const early=await bookingTurn("CONFIRM");
+      assert.equal(early.run.directive,"SAFE_FAILURE");
+      assert.equal(await count(),0);
+      assert.equal((await dispatcher.process(step.run.outbox_message_id)).outcome,"sent");
+      // Inject a local DB checkpoint failure after Core has accepted the booking.
+      await database.pool.query(`CREATE FUNCTION fixture_fail_booking_checkpoint() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN IF NEW.bookai_result_json->'directive'->>'action'='BOOKING_CREATED' THEN RAISE EXCEPTION 'synthetic checkpoint failure'; END IF; RETURN NEW; END $$;
+        CREATE TRIGGER fixture_fail_booking_checkpoint BEFORE UPDATE OF bookai_result_json ON normalized_turns
+        FOR EACH ROW EXECUTE FUNCTION fixture_fail_booking_checkpoint();`);
+      const confirmation=await bookingTurn("CONFIRM",false,true);
+      assert.equal(await count(),1);
+      await database.pool.query("DROP TRIGGER fixture_fail_booking_checkpoint ON normalized_turns");
+      const beforeRetry=modelCalls;
+      modelIntent="status";
+      assert.deepEqual(await processor.processReadyTurn(confirmation.turnId),{outcome:"completed",route:"booking"});
+      assert.equal(modelCalls,beforeRetry);
+      assert.equal((await database.pool.query("SELECT directive FROM local_agent_runs WHERE source_turn_id=$1",[confirmation.turnId])).rows[0].directive,"BOOKING_CREATED");
+      assert.equal(await count(),1);
+      assert.deepEqual(await processor.processReadyTurn(confirmation.turnId),{outcome:"noop"});
+      assert.equal(await count(),1);
+      // A separate chat escalates; the operator state changes while its first response is unsent.
+      const beforeHuman=modelCalls;
+      await send(200001,(lastSequence.get(200001)||0)+1,40,"I want to speak to a human");
+      const humanMessage=(await repos.messageRepository.listMessagesForConversation(a.conversation.id)).filter(m=>m.direction==="inbound").at(-1);
+      const humanTurn=await seedTurn(a.conversation.id,[humanMessage]);
+      enqueueFault="before";
+      assert.deepEqual(await processor.processReadyTurn(humanTurn),{outcome:"deferred"});
+      const ticket=(await database.pool.query("SELECT id,conversation_id FROM escalation_tickets WHERE source_turn_id=$1",[humanTurn])).rows[0];
+      assert.equal(ticket.conversation_id,a.conversation.id);
+      await runtime.services.escalation.transitionTicket({ticketId:ticket.id,conversationId:a.conversation.id,expectedStateVersion:1,
+        action:"mark_notified",operationId:randomUUID(),requestedAt:new Date().toISOString()});
+      enqueueFault=null;
+      assert.deepEqual(await processor.processReadyTurn(humanTurn),{outcome:"completed",route:"escalation_follow_up"});
+      assert.equal((await database.pool.query("SELECT directive FROM local_agent_runs WHERE source_turn_id=$1",[humanTurn])).rows[0].directive,"ESCALATION_PENDING_ADMIN");
+      assert.equal(modelCalls,beforeHuman);
+      assert.equal(await count(),1);
+      // A safety guidance decision preserves the approved warning and makes a separate durable ticket.
+      await send(200001,(lastSequence.get(200001)||0)+1,41,"How do I open the battery on my phone?");
+      const guidanceMessage=(await repos.messageRepository.listMessagesForConversation(a.conversation.id)).filter(m=>m.direction==="inbound").at(-1);
+      const guidanceTurn=await seedTurn(a.conversation.id,[guidanceMessage]);
+      modelIntent="repair_guidance";
+      assert.deepEqual(await processor.processReadyTurn(guidanceTurn),{outcome:"completed",route:"repair_guidance"});
+      assert.equal((await database.pool.query("SELECT directive FROM local_agent_runs WHERE source_turn_id=$1",[guidanceTurn])).rows[0].directive,"STOP_USE_AND_ESCALATE");
+      assert.equal((await database.pool.query("SELECT conversation_id FROM escalation_tickets WHERE source_turn_id=$1",[guidanceTurn])).rows[0].conversation_id,a.conversation.id);
+      await send(200001,(lastSequence.get(200001)||0)+1,42,"Another synthetic inquiry");
+      const pending=(await repos.messageRepository.listMessagesForConversation(a.conversation.id)).filter(m=>m.direction==="inbound").at(-1);
+      const pendingTurn=await seedTurn(a.conversation.id,[pending]);
+      await repos.conversationRepository.updateConversationStatus(a.conversation.id,"paused_for_human");
+      const pausedCalls=modelCalls;
+      assert.deepEqual(await processor.processReadyTurn(pendingTurn),{outcome:"blocked"});
+      assert.equal(modelCalls,pausedCalls);
+
+    } finally {
+      await gateway?.close();
+      server.closeAllConnections?.();
+      await new Promise(resolve=>server.close(resolve));
+      await runtime.close();
+    }
+  });
 
   it("queues the existing fixed response flow for the exact current Telegram source turn, once", async () => {
     const a = await grantAndTurn();

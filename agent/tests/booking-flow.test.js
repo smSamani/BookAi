@@ -285,3 +285,20 @@ describe("P5-T04 security and checkpoint boundaries", () => {
     assert.equal(gateway.calls.filter((call) => call.tool === "create_booking").length, 0);
   });
 });
+
+test("BookAi direct deterministic executor preserves review and confirmation without invoking LangGraph", async () => {
+  const { advanceBookingWorkflow } = await import("../src/booking/workflow.js");
+  const gateway = createGateway();
+  const clock = () => new Date("2026-08-06T10:00:00.000Z");
+  const settings = config();
+  const review = await advanceBookingWorkflow({ normalizedTurn: turn(randomUUID(), completeCollectionText), gateway, config: settings, clock });
+  assert.equal(review.directive.action, "SHOW_BOOKING_REVIEW");
+  assert.equal(gateway.calls.filter(call => call.tool === "create_booking").length, 0);
+  const confirmTurn = turn(randomUUID(), "CONFIRM");
+  const completed = await advanceBookingWorkflow({ normalizedTurn: confirmTurn, previousState: review.state, gateway, config: settings, clock });
+  assert.equal(completed.directive.action, "BOOKING_CREATED");
+  assert.equal(gateway.calls.filter(call => call.tool === "create_booking").length, 1);
+  const replay = await advanceBookingWorkflow({ normalizedTurn: confirmTurn, previousState: completed.state, gateway, config: settings, clock });
+  assert.equal(replay.state.bookingResult.reference, bookingResult.reference);
+  assert.equal(gateway.calls.filter(call => call.tool === "create_booking").length, 1);
+});

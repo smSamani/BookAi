@@ -116,7 +116,7 @@ export function createTelegramCustomerIngressService({ pool, adapter, recipientT
       const input = {
         channel: CHANNEL, conversationId: conversation.id, direction: "inbound", contentType: "text", senderType: "customer",
         senderRole: "customer", senderChannelIdentityId: identity.id, body, sanitizedText: body,
-        metadata: { connector: "telegram_customer", consentEpoch: String(consent.lastCommandSequence), ...(normalized.replyToExternalMessageId ? { replyToExternalMessageId: normalized.replyToExternalMessageId } : {}) },
+        metadata: { connector: "telegram_customer", consentEpoch: String(consent.lastCommandSequence), channelSequence: String(sequence), ...(normalized.replyToExternalMessageId ? { replyToExternalMessageId: normalized.replyToExternalMessageId } : {}) },
         externalMessageId: normalized.externalMessageId, status: "received", createdAt: at, updatedAt: at,
       };
       const message = await repos.messageRepository.createInboundMessageIdempotent(input);

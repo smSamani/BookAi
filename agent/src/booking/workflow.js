@@ -627,6 +627,30 @@ function safeOutput(state) {
   });
 }
 
+/** Deterministic domain executor for the BookAi Agents SDK orchestrator.
+ * Reuses the exact legacy transition functions without invoking LangGraph. */
+export async function advanceBookingWorkflow({ normalizedTurn, previousState = null, workflowId, gateway, config, clock = () => new Date(), bookingDraftStatus = null } = {}) {
+  if (!config?.enabled || typeof gateway?.invoke !== "function") throw new BookingFlowError("BOOKING_FLOW_DISABLED", "The booking flow is unavailable.");
+  const turn = normalizedTurnSchema.parse(normalizedTurn);
+  let workflow = previousState ? assertBookingWorkflowState(previousState)
+    : createInitialBookingWorkflowState({ conversationId: turn.conversationId, workflowId: workflowId || turn.id, flowVersion: config.flowVersion, clock });
+  if (workflow.conversationId !== turn.conversationId) throw new BookingFlowError("BOOKING_FLOW_CONVERSATION_MISMATCH", "The booking workflow does not match this conversation.");
+  const context = { gateway, config, clock, bookingDraftStatus: bookingDraftStatus === null ? null : validateBookingDraftLifecycleStatus(bookingDraftStatus), latestTurn: turn };
+  workflow = applyTurnToState(workflow, inputFromTurn(turn), config, clock);
+  const steps = Object.freeze({
+    RESOLVE_DEVICE: resolveDeviceNode, LOAD_ISSUES: loadIssuesNode, CALCULATE_ESTIMATE: calculateEstimateNode,
+    VALIDATE_SERVICE_AREA: validateServiceAreaNode, CREATE_BOOKING: createBookingNode,
+  });
+  for (let index = 0; index < 12; index++) {
+    workflow = determineNextRequirement({ workflow, latestTurn: turn }, context).workflow;
+    if (workflow.nextStep === "WAIT") return safeOutput(workflow);
+    const step = steps[workflow.nextStep];
+    if (typeof step !== "function") break;
+    workflow = (await step({ workflow, latestTurn: turn }, context)).workflow;
+  }
+  return safeOutput(withSafeFailure(workflow, "BOOKING_FLOW_STEP_LIMIT", clock));
+}
+
 export function createBookingConversationFlow({ gateway, checkpointer = false, config, clock = () => new Date(), bookingDraftStatus = null } = {}) {
   const flowConfig = config || { enabled: false };
   const graph = createBookingConversationGraph({ gateway, checkpointer, config: flowConfig, clock, bookingDraftStatus });
