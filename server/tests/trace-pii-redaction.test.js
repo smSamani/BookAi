@@ -154,9 +154,12 @@ describe("trace-redaction-policy-v1", () => {
     assert.equal(redactTracePayload({ unsupported: () => SECRET }).reasonCode, "TRACE_REDACTION_UNSUPPORTED");
     assert.equal(redactTracePayload(JSON.parse(`{"__proto__":{"secret":"${SECRET}"}}`)).reasonCode, "TRACE_REDACTION_UNSUPPORTED");
 
-    const adversarialStart = performance.now();
+    // Bound actual processing work, not time spent descheduled by parallel CI
+    // test workers. Preserve the one-second computation ceiling.
+    const adversarialStart = process.cpuUsage();
     assert.equal(redactTracePayload("+".repeat(TRACE_REDACTION_LIMITS.maxStringLength)).ok, true);
-    assert.ok(performance.now() - adversarialStart < 1_000);
+    const processingCpu = process.cpuUsage(adversarialStart);
+    assert.ok(processingCpu.user + processingCpu.system < 1_000_000);
   });
 
   it("does not classify invalid card numbers, UUIDs, timestamps, or tracking near-matches as PII", () => {
