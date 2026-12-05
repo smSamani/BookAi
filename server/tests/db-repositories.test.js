@@ -466,6 +466,46 @@ describe("PostgreSQL repository integration", { skip: integrationAvailable ? fal
     assert.ok(await withRepositoryClient((_client, repositories) => repositories.idempotencyRepository.deleteExpired({ before: new Date() })) > 0);
   });
 
+  it("permanently fences a reviewed key and refuses concurrent uncommitted Core evidence",async()=>{
+    const key=`fixture-core-fence-${randomUUID()}`,fingerprint="d".repeat(64);
+    const core=await schemaPool.connect();
+    try{
+      await core.query("BEGIN");
+      const coreRepos=createPostgresRepositories({client:core});
+      assert.equal((await coreRepos.idempotencyRepository.reserve({key,fingerprint})).status,"reserved");
+      // A real uncommitted reservation must not look like absence.
+      await assert.rejects(withTransaction(schemaPool,async client=>{
+        await client.query("SET LOCAL lock_timeout='100ms'");
+        return createPostgresRepositories({client}).idempotencyRepository.fenceUncreatedBooking({key});
+      }),error=>error.cause?.code==="55P03");
+      await core.query("ROLLBACK");
+      const fence=await withTransaction(schemaPool,client=>createPostgresRepositories({client}).idempotencyRepository.fenceUncreatedBooking({key}));
+      assert.equal(fence.status,"fenced");
+      assert.equal(fence.record.expiresAt,null);
+      assert.equal((await withRepositoryClient((_client,repos)=>repos.idempotencyRepository.reserve({key,fingerprint}))).status,"conflict");
+      assert.equal((await withRepositoryClient((_client,repos)=>repos.idempotencyRepository.reserve({key,fingerprint:fence.record.fingerprint}))).status,"conflict");
+      await assert.rejects(schemaPool.query("UPDATE booking_idempotency_records SET status='failed' WHERE id=$1",[fence.record.id]),{code:"23514"});
+      await assert.rejects(schemaPool.query("DELETE FROM booking_idempotency_records WHERE id=$1",[fence.record.id]),{code:"23514"});
+      assert.equal((await withRepositoryClient((_client,repos)=>repos.idempotencyRepository.fenceUncreatedBooking({key}))).record.id,fence.record.id);
+    }finally{await core.query("ROLLBACK").catch(()=>{});core.release();}
+  });
+
+  it("never converts committed booking or ambiguous evidence into a negative fence",async()=>{
+    const key=`fixture-core-positive-${randomUUID()}`,fingerprint="e".repeat(64);
+    await withTransaction(schemaPool,async client=>{
+      const repos=createPostgresRepositories({client});
+      await repos.idempotencyRepository.reserve({key,fingerprint});
+      const booking=await repos.bookingRepository.createBooking(makeBookingInput());
+      await repos.idempotencyRepository.markCompleted({key,fingerprint,bookingId:booking.id,bookingReference:booking.reference,response:{booking:{reference:booking.reference}}});
+    });
+    const result=await withRepositoryClient((_client,repos)=>repos.idempotencyRepository.fenceUncreatedBooking({key}));
+    assert.equal(result.status,"conflict");
+    const prior=`fixture-core-ambiguous-${randomUUID()}`;
+    await withRepositoryClient((_client,repos)=>repos.idempotencyRepository.reserve({key:prior,fingerprint}));
+    await withRepositoryClient((_client,repos)=>repos.idempotencyRepository.markFailed({key:prior,fingerprint}));
+    assert.equal((await withRepositoryClient((_client,repos)=>repos.idempotencyRepository.fenceUncreatedBooking({key:prior}))).status,"conflict");
+  });
+
   it("rolls back a multi-repository booking and idempotency transaction", async () => {
     const input = makeBookingInput();
     const key = `fixture-transaction-${randomUUID()}`;

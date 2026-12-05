@@ -7,7 +7,13 @@ export const UNRESOLVED_BOOKING_AUTHORIZATION = `
   AND COALESCE(submission.bookai_result_json->'directive'->>'action','') NOT IN ('BOOKING_CREATED','BOOKING_ALREADY_CREATED')
   AND NOT EXISTS (
     SELECT 1 FROM bookai_booking_review_resolutions resolution
-    WHERE resolution.source_turn_id=submission.id
+    WHERE resolution.source_turn_id=submission.id AND (
+      resolution.outcome='created' OR EXISTS (
+        SELECT 1 FROM booking_idempotency_records fence
+        WHERE fence.id=resolution.core_fence_record_id AND fence.status='fenced'
+          AND fence.idempotency_key=submission.bookai_booking_authorization_json->>'idempotencyKey'
+      )
+    )
   )`;
 
 export async function listUnresolvedBookingAuthorizations(executor,conversationId,excludeTurnId=null) {

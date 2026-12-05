@@ -1,6 +1,7 @@
 # BookAi OKF Update Log
 
 ## 2026-12-05
+- **M14 Claude recheck follow-up**: Core permanent noncreation fence (0035), old unverifiable reviews reopen, context CAS initial-row serialization, independent machine-readable test evidence and explicit suite-skip guard, safe staff snapshot and deadline bound.
 - **M13 Claude review remediation**: audited human takeover text view/reply (0034), exact paused grant/Outbox fencing, bounded lock wait and sanitized phase logging, explicit failed-notice restart/deep-link recovery; independent defensive re-review.
 - **M12 Claude review remediation**: exact per-authorization fixture Core review (0033), identity-wide hold, deterministic held-turn escalation, stricter required release fixture evidence; independent GPT regression review.
 - **Documented media (M11)**: bounded private PDF metadata-only mock transport and caption provenance, fixed safe filename, consent v3 with explicit local-byte disclosure and superseded handle revocation. No parse/render/OCR or model PDF bytes. Format matrix and unsupported behavior documented.

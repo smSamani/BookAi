@@ -86,6 +86,11 @@ const HARD_POLICY = new Set(["SECURITY_BOUNDARY", "PROMPT_INJECTION", "CONTENT_U
 export function createBookAiTurnProcessor({ pool, repositories, model, modelName, gateway, knowledgeGateway,
   customerResponseOutbox, conversationLanguage, ticketDeduplication, escalation, approvedGuidanceResolver,
   clock = () => new Date(), logger } = {}) {
+  // The real configured gateway exposes its deadline; custom fixture
+  // mocks remain bounded by their test harness. Keep the 12s competing
+  // transaction lock wait above the configured Core submission deadline.
+  if(gateway?.createBookingTimeoutMs!==undefined&&(!Number.isSafeInteger(gateway.createBookingTimeoutMs)||gateway.createBookingTimeoutMs>=12_000))
+    throw new TypeError("BookAi fixture Core booking timeout must be below 12000ms.");
   if (!pool?.connect || !repositories?.normalizedTurnRepository || !gateway?.invoke || !model
     || !knowledgeGateway?.getApprovedGuidance || !customerResponseOutbox?.enqueue
     || !conversationLanguage?.resolveForTurn || !ticketDeduplication?.process || !escalation?.getTicket) {

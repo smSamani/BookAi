@@ -779,16 +779,15 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
       const resolution={operationId:randomUUID(),sourceTurnId:freshTurn,expectedGeneration:"3",outcome:"not_created"};
       assert.equal((await request(bookingReviewPath,{cookie:operator,method:"POST",body:resolution})).status,403);
       assert.equal((await request(bookingReviewPath,{cookie:admin,method:"POST",body:{...resolution,outcome:"created"}})).status,409);
-      // Reference-only records and in-flight Core work remain ambiguous.
-      const evidenceId=randomUUID(),evidenceKey="fixture-booking-authorization",fp="b".repeat(64);
-      await database.pool.query("INSERT INTO booking_idempotency_records(id,idempotency_key,request_fingerprint,status,booking_reference) VALUES($1,$2,$3,'failed','ATA-20260802-ABC123')",[evidenceId,evidenceKey,fp]);
-      assert.equal((await request(bookingReviewPath,{cookie:admin,method:"POST",body:resolution})).status,409);
-      await assert.rejects(database.pool.query("DELETE FROM booking_idempotency_records WHERE id=$1",[evidenceId]),{code:"23514"});
-      await database.pool.query("UPDATE booking_idempotency_records SET status='processing',booking_reference=NULL WHERE id=$1",[evidenceId]);
-      assert.equal((await request(bookingReviewPath,{cookie:admin,method:"POST",body:resolution})).status,409);
-      await database.pool.query("UPDATE booking_idempotency_records SET status='failed' WHERE id=$1",[evidenceId]);
+      // The absent record is not evidence; explicit reviewed noncreation
+      // inserts permanent Core evidence and the exact audit atomically.
+      const evidenceKey="fixture-booking-authorization";
       assert.equal((await request(bookingReviewPath,{cookie:admin,method:"POST",body:resolution})).status,200);
       assert.equal((await request(bookingReviewPath,{cookie:admin,method:"POST",body:resolution})).body.duplicate,true);
+      const coreFence=await repos.idempotencyRepository.findByKey(evidenceKey);
+      assert.equal(coreFence.status,"fenced");
+      assert.equal((await repos.idempotencyRepository.reserve({key:evidenceKey,fingerprint:"a".repeat(64)})).status,"conflict");
+      assert.equal((await database.pool.query("SELECT core_fence_record_id FROM bookai_booking_review_resolutions WHERE source_turn_id=$1",[freshTurn])).rows[0].core_fence_record_id,coreFence.id);
       assert.equal((await request(path,{cookie:operator,method:"POST",body:reviewRelease})).status,200);
       const finalOverview=await request(overview,{cookie:viewer});
       assert.equal(finalOverview.body.conversations.find(c=>c.conversationId===a.conversation.id).requiresBookingReview,false);

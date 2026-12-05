@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -28,6 +28,7 @@ import {
   parseTestSummary,
   parseFailedTestFiles,
   runReleaseGate,
+  runAllowListedCommand,
 } from "../../scripts/release/releaseGate.mjs";
 
 const SHA = "a".repeat(40);
@@ -231,6 +232,26 @@ describe("P8-T09 release-gate contracts", () => {
       assert.equal(gate.status, "unavailable");
       assert.equal(gate.reasonCode, summary.skippedCount === 1 || summary.reportedSkip ? "INFRASTRUCTURE_TESTS_SKIPPED" : "TEST_SUMMARY_INVALID");
     }
+  });
+
+  it("obtains complete count evidence independent of noisy test output",async()=>{
+    const directory=await mkdtemp(join(tmpdir(),"bookai-gate-reporter-test-"));
+    try{
+      const file=join(directory,"fixture.test.mjs");
+      await writeFile(file,`import {test} from "node:test";test("synthetic",()=>{console.log("x".repeat(150000));});`);
+      const result=await runAllowListedCommand({command:process.execPath,args:["--test",file],cwd:process.cwd(),test:true});
+      assert.equal(result.exitCode,0);assert.equal(result.evidenceSource,"reporter");
+      assert.equal(result.testCount,1);assert.equal(result.passCount,1);assert.equal(result.skippedCount,0);
+      await writeFile(file,`import {describe,test} from "node:test";describe("synthetic suite",{skip:true},()=>test("unrun",()=>{}));test("kept",()=>{});`);
+      const skippedSuite=await runAllowListedCommand({command:process.execPath,args:["--test",file],cwd:process.cwd(),test:true});
+      assert.equal(skippedSuite.passCount,1);assert.equal(skippedSuite.skippedCount,0);
+      assert.equal(skippedSuite.reportedSkip,true);assert.equal(skippedSuite.suiteSkipped,true);
+      const guarded=await runReleaseGate({cwd:process.cwd(),profile:"main",currentCommitSha:SHA,declaredCommitSha:SHA,releaseVersion:SHA,
+        commandRunner:async({commandId})=>commandId==="npm-test"?skippedSuite:fakeCommandRunner()()});
+      assert.equal(guarded.manifest.gates.find(x=>x.gateId==="repository.test_suite").status,"unavailable");
+      const missing=await runAllowListedCommand({command:process.execPath,args:["-e","console.log('synthetic')"],cwd:process.cwd(),test:true});
+      assert.equal(missing.evidenceSource,"missing_reporter");assert.equal(missing.testCount,null);
+    }finally{await rm(directory,{recursive:true,force:true});}
   });
 
   it("rejects unexpected general server skips and requires queue evidence in main",async()=>{

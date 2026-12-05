@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createBookAiTurnProcessor } from "../services/bookAiTurnProcessor.js";
 import { createBookAiFixtureWorker } from "../workers/bookAiFixtureWorker.js";
 
 test("serializes fixture scans and drains before shutdown",async()=>{
@@ -44,4 +45,8 @@ test("exposes only bounded failure state and retries a failed scan",async()=>{
     assert.equal(worker.health().status,"healthy");
     assert.equal(worker.health().totals.deferred,1);
   }finally{await worker.close();}
+});
+
+test("rejects a configured Core deadline at or beyond the fixture lock wait",()=>{
+  for(const createBookingTimeoutMs of [12000,60000])assert.throws(()=>createBookAiTurnProcessor({gateway:{createBookingTimeoutMs}}),/timeout must be below 12000ms/);
 });

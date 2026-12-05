@@ -78,3 +78,7 @@ Focused tests cover strict profiles, fail-closed aggregation, dataset/evaluator/
 immutable rollback-target validation, manifest bounds, command allow-listing, action pinning, and fork
 safety. Staging provisioning, production credentials, immutable artifact publication, deployment
 approvals, rollback execution, external monitoring, and Phase 9 work remain outside this component.
+
+## M14 reporter evidence
+
+Required Node test commands use a fixed machine-readable reporter to a disposable private summary file, independent of the bounded stdout/stderr tail. Validate complete counts and explicit suite-level skip/TODO events, no raw test names or assertion content; missing/invalid summary fails closed. Only the two prior expected individual server skips allowed; agent/infrastructure skips and any skipped suite rejected. No gate policy weakened.

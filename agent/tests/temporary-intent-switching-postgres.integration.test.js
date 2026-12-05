@@ -299,7 +299,11 @@ describe("P6-T06 PostgreSQL temporary intent switching", {
       fixture.contextService.switchToStatus(switchCommand(fixture, { turnId: randomUUID(), now: at(2_000) })),
     ]);
     assert.equal(results.filter((item) => item.status === "fulfilled").length, 1);
-    assert.equal(results.filter((item) => item.status === "rejected" && item.reason.code === "WORKFLOW_CONTEXT_VERSION_CONFLICT").length, 1);
+    const rejected=results.filter(item=>item.status==="rejected");
+    const rejectionCodes=rejected.map(item=>item.reason?.code??"unknown");
+    const safeCode=value=>typeof value==="string"&&/^[a-zA-Z0-9_]{1,80}$/.test(value)?value:"unknown";
+    const diagnostics=rejected.map(item=>[item.reason?.code,item.reason?.cause?.code,item.reason?.cause?.cause?.code].map(safeCode).join("/"));
+    assert.equal(rejectionCodes.filter(code=>code==="WORKFLOW_CONTEXT_VERSION_CONFLICT").length, 1, `Rejected codes: ${diagnostics.join(",")}`);
     const context = await fixture.contextService.getContext({ conversationId: fixture.conversationId });
     assert.equal(context.contextVersion, 1);
     assert.equal(context.temporaryWorkflow.status, "active");

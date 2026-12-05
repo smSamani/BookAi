@@ -171,6 +171,7 @@ export function createAgentToolGateway({ config, client, logger, clock = () => n
 
   return Object.freeze({
     enabled: Boolean(config.enabled),
+    createBookingTimeoutMs:config.createBookingTimeoutMs,
     registry: AGENT_TOOL_REGISTRY,
     createContext,
     invoke,

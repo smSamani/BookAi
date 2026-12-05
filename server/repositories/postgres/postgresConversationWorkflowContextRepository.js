@@ -248,6 +248,10 @@ export function createPostgresConversationWorkflowContextRepository({ executor, 
       const command = normalizedCommand(input.command || input, registerPrimaryWorkflowCommandSchema);
       const commandFingerprint = fingerprint(input.commandFingerprint);
       return atomic("primary workflow context registration", async (database) => {
+        // An absent context row cannot be locked. Serialize initial context
+        // creation on the existing owning conversation before checking CAS.
+        const owner=await database.query("SELECT id FROM conversations WHERE id=$1 FOR NO KEY UPDATE",[command.conversationId]);
+        if(!owner.rowCount)throw repositoryNotFound("Conversation");
         const existing = await findContext(database, command.conversationId, { forUpdate: true });
         const replay = existing ? await findEvent(database, command.conversationId, command.normalizedTurnId, commandFingerprint) : null;
         if (replay) return { outcome: "duplicate", result: duplicateResult(replay) };
@@ -299,6 +303,10 @@ export function createPostgresConversationWorkflowContextRepository({ executor, 
       const commandFingerprint = fingerprint(input.commandFingerprint);
       const temporaryWorkflowId = requiredUuid(input.temporaryWorkflowId, "temporaryWorkflowId");
       return atomic("temporary status workflow switch", async (database) => {
+        // An absent context row cannot be locked. Serialize initial context
+        // creation on the existing owning conversation before checking CAS.
+        const owner=await database.query("SELECT id FROM conversations WHERE id=$1 FOR NO KEY UPDATE",[command.conversationId]);
+        if(!owner.rowCount)throw repositoryNotFound("Conversation");
         const existing = await findContext(database, command.conversationId, { forUpdate: true });
         const replay = existing ? await findEvent(database, command.conversationId, command.normalizedTurnId, commandFingerprint) : null;
         if (replay) return { outcome: "duplicate", result: duplicateResult(replay) };

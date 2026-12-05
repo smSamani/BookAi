@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   repositoryConflict,
   repositoryNotFound,
@@ -140,6 +140,7 @@ export function createPostgresIdempotencyRepository({ executor } = {}) {
 
         const existing = await findRecord(idempotencyKey);
         if (!existing) throw repositoryNotFound("Idempotency record");
+        if(existing.status==="fenced")return {status:"conflict",record:existing};
         if (existing.fingerprint !== requestFingerprint) return { status: "conflict", record: existing };
         if (existing.status === "completed" && existing.response && !expired(existing)) {
           return { status: "replay", record: existing, response: existing.response };
@@ -161,6 +162,26 @@ export function createPostgresIdempotencyRepository({ executor } = {}) {
           [existing.id, requestFingerprint, createdAt, expiry],
         );
         return { status: "reserved", record: rowToDomain(reset.rows[0]) };
+      });
+    },
+
+    // Internal Core operation; caller binds this to the authorized, exact
+    // paused reservation and its review ledger in the same transaction.
+    async fenceUncreatedBooking({key}={}) {
+      const idempotencyKey=validateKey(key);
+      const marker=createHash("sha256").update("bookai-core-permanent-fence-v1:").update(idempotencyKey).digest("hex");
+      return run("Core booking fence",async()=>{
+        const inserted=await executor.query(`INSERT INTO booking_idempotency_records(
+          id,idempotency_key,request_fingerprint,status,failure_code,created_at,updated_at,expires_at)
+          VALUES($1,$2,$3,'fenced','bookai_reservation_fenced',now(),now(),NULL)
+          ON CONFLICT(idempotency_key) DO NOTHING RETURNING ${IDEMPOTENCY_COLUMNS}`,
+          [randomUUID(),idempotencyKey,marker]);
+        const record=inserted.rows[0]?rowToDomain(inserted.rows[0]):await findRecord(idempotencyKey);
+        // Another transaction's unique-index entry is waited on by INSERT.
+        // Never convert ambiguous or old failed records into negative evidence.
+        if(record?.status==="fenced"&&record.fingerprint===marker&&!record.bookingId&&!record.bookingReference&&!record.expiresAt)
+          return {status:"fenced",record};
+        return {status:"conflict"};
       });
     },
 
@@ -234,6 +255,10 @@ export function createPostgresIdempotencyRepository({ executor } = {}) {
         const result = await executor.query(
           `DELETE FROM booking_idempotency_records
            WHERE expires_at IS NOT NULL AND expires_at < $1
+             AND NOT EXISTS (SELECT 1 FROM normalized_turns turn
+               JOIN conversations conversation ON conversation.id=turn.conversation_id
+               JOIN channel_identities identity ON identity.id=conversation.channel_identity_id
+               WHERE identity.channel='telegram' AND turn.bookai_booking_authorization_json->>'idempotencyKey'=booking_idempotency_records.idempotency_key)
            RETURNING id`,
           [cutoff],
         );

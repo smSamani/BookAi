@@ -1,7 +1,7 @@
 import { spawn, execFile as execFileCallback } from "node:child_process";
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -128,9 +128,35 @@ function commandResult({ exitCode = null, signal = null, timedOut = false, comma
   });
 }
 
-export async function runAllowListedCommand({ command, args, cwd, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+export async function runAllowListedCommand({ command, args, cwd, timeoutMs = DEFAULT_TIMEOUT_MS, test = false } = {}) {
   if (typeof command !== "string" || !Array.isArray(args) || args.some((arg) => typeof arg !== "string")) {
     throw new TypeError("Release-gate commands must be fixed strings and argument arrays.");
+  }
+  const evidenceDir=test?await mkdtemp(join(tmpdir(),"bookai-gate-summary-")):null;
+  const evidenceFile=evidenceDir?join(evidenceDir,"summary.json"):null;
+  const env=safeCommandEnvironment();
+  if(test){
+    // Never inherit a surrounding Node test worker mode into a new runner.
+    delete env.NODE_TEST_CONTEXT;
+    // Set only the fixed reporter and disposable destination, never accept
+    // arbitrary reporter flags or paths from command output.
+    env.NODE_OPTIONS=`--test-reporter=${JSON.stringify(resolve(cwd,"scripts/release/testEvidenceReporter.mjs"))} --test-reporter-destination=${JSON.stringify(evidenceFile)}`;
+  }
+  async function complete(result){
+    if(!test)return result;
+    try{
+      if(statSync(evidenceFile).size>8192)throw new Error("Oversized test summary");
+      const evidence=JSON.parse(await readFile(evidenceFile,"utf8"));
+      const fields=["testCount","passCount","failCount","skippedCount","cancelledCount","todoCount"];
+      if(!fields.every(key=>Number.isSafeInteger(evidence[key])&&evidence[key]>=0)||typeof evidence.success!=="boolean"||
+        evidence.cancelledCount!==0||evidence.todoCount!==0||evidence.reportedTodo!==false||typeof evidence.reportedSkip!=="boolean"||typeof evidence.suiteSkipped!=="boolean"||evidence.success!==(evidence.failCount===0)||
+        !Array.isArray(evidence.failedTestFiles)||evidence.failedTestFiles.length>10||
+        !evidence.failedTestFiles.every(file=>typeof file==="string"&&/^(?:server|agent)\/tests\/[A-Za-z0-9_./-]+\.test\.js$/.test(file)&&!file.split("/").includes("..")))
+        throw new Error("Invalid test summary");
+      return {...result,testCount:evidence.testCount,passCount:evidence.passCount,failCount:evidence.failCount,skippedCount:evidence.skippedCount,
+        reportedSkip:evidence.reportedSkip||evidence.skippedCount>0,suiteSkipped:evidence.suiteSkipped,failedTestFiles:evidence.failedTestFiles,evidenceSource:"reporter"};
+    }catch{return {...result,testCount:null,passCount:null,failCount:null,skippedCount:null,evidenceSource:"missing_reporter"};}
+    finally{await rm(evidenceDir,{recursive:true,force:true}).catch(()=>{});}
   }
   return new Promise((resolveResult) => {
     let output = "";
@@ -146,7 +172,7 @@ export async function runAllowListedCommand({ command, args, cwd, timeoutMs = DE
     };
     const child = spawn(command, args, {
       cwd,
-      env: safeCommandEnvironment(),
+      env,
       shell: false,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -163,13 +189,13 @@ export async function runAllowListedCommand({ command, args, cwd, timeoutMs = DE
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolveResult(commandResult({ commandFound: error.code !== "ENOENT", output, outputTruncated, cwd }));
+      void complete(commandResult({ commandFound: error.code !== "ENOENT", output, outputTruncated, cwd })).then(resolveResult);
     });
     child.once("close", (exitCode, signal) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolveResult(commandResult({ exitCode, signal, timedOut, output, outputTruncated, cwd }));
+      void complete(commandResult({ exitCode, signal, timedOut, output, outputTruncated, cwd })).then(resolveResult);
     });
   });
 }
@@ -212,14 +238,14 @@ function statusForCommand(gate, result) {
   )) {
     return createGateResult({ gateId: gate.gateId, status: "unavailable", severity: gate.severity, required: gate.required, reasonCode: "TEST_SUMMARY_INVALID", observed, expected: { exitCode: 0 }, evidenceRef: `command:${COMMANDS[gate.gateId].commandId}` });
   }
-  if (INFRASTRUCTURE_GATES.has(gate.gateId) && (result.skippedCount > 0 || result.reportedSkip === true || result.outputTruncated)) {
+  if (INFRASTRUCTURE_GATES.has(gate.gateId) && (result.skippedCount > 0 || result.reportedSkip === true || (result.outputTruncated&&result.evidenceSource!=="reporter"))) {
     return createGateResult({ gateId: gate.gateId, status: "unavailable", severity: gate.severity, required: gate.required, reasonCode: "INFRASTRUCTURE_TESTS_SKIPPED", observed, expected: { skippedCount: 0 }, evidenceRef: `command:${COMMANDS[gate.gateId].commandId}` });
   }
   // The only supported general-server skips are the two separately invoked
   // disposable service-outage rehearsals. Critical fixture suites fail under
   // the forced strict environment rather than silently consuming this budget.
-  if ((gate.gateId==="repository.test_suite"&&(result.skippedCount>2||result.outputTruncated))||
-      (gate.gateId==="repository.agent_regression"&&(result.skippedCount>0||result.reportedSkip||result.outputTruncated))) {
+  if ((gate.gateId==="repository.test_suite"&&(result.skippedCount>2||result.suiteSkipped===true||(result.outputTruncated&&result.evidenceSource!=="reporter")))||
+      (gate.gateId==="repository.agent_regression"&&(result.skippedCount>0||result.reportedSkip||(result.outputTruncated&&result.evidenceSource!=="reporter")))) {
     return createGateResult({gateId:gate.gateId,status:"unavailable",severity:gate.severity,required:gate.required,reasonCode:"INFRASTRUCTURE_TESTS_SKIPPED",observed,expected:{skippedCount:gate.gateId==="repository.test_suite"?2:0},evidenceRef:`command:${COMMANDS[gate.gateId].commandId}`});
   }
   const reasonCode = result.skippedCount > 0 ? "TESTS_PASSED_WITH_EXPECTED_SKIPS" : "GATE_PASSED";

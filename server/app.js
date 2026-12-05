@@ -752,7 +752,7 @@ async function route(req, res, runtime) {
         const result=await runtime.services.aiOperations.reviewFailure({staffUserId:req.staffPrincipal.id,command:parsed.data});
         return sendJson(res,200,aiFailureReviewResultSchema.parse(result));
       } catch(error) {
-        if(error instanceof AiOperationsError) return sendError(res,error.status,{code:error.code,category:error.status===409?"conflict":error.status===404?"not_found":"dependency",message:error.message,retryable:false});
+        if(error instanceof AiOperationsError) return sendError(res,error.status,{code:error.code,category:error.status===409?"conflict":error.status===404?"not_found":"dependency",message:error.message,retryable:error.code==="operation_busy"});
         throw error;
       }
     }
@@ -775,7 +775,7 @@ async function route(req, res, runtime) {
         if(!parsed.success)return badRequest(res,"Human reply request invalid.",[]);
         return sendJson(res,200,aiHumanReplyResultSchema.parse(await runtime.services.aiOperations.queueHumanReply({conversationId,staffUserId:req.staffPrincipal.id,command:parsed.data})));
       }catch(error){
-        if(error instanceof AiOperationsError)return sendError(res,error.status,{code:error.code,category:error.status===409?"conflict":error.status===404?"not_found":"dependency",message:error.message,retryable:false});
+        if(error instanceof AiOperationsError)return sendError(res,error.status,{code:error.code,category:error.status===409?"conflict":error.status===404?"not_found":"dependency",message:error.message,retryable:error.code==="operation_busy"});
         throw error;
       }
     }
@@ -789,7 +789,7 @@ async function route(req, res, runtime) {
         return sendJson(res,200,aiBookingReviewResultSchema.parse(await runtime.services.aiOperations.resolveBookingReview({
           conversationId:bookingReviewMatch[1].toLowerCase(),staffUserId:req.staffPrincipal.id,command:parsed.data})));
       }catch(error){
-        if(error instanceof AiOperationsError)return sendError(res,error.status,{code:error.code,category:error.status===409?"conflict":error.status===404?"not_found":"dependency",message:error.message,retryable:false});
+        if(error instanceof AiOperationsError)return sendError(res,error.status,{code:error.code,category:error.status===409?"conflict":error.status===404?"not_found":"dependency",message:error.message,retryable:error.code==="operation_busy"});
         throw error;
       }
     }
@@ -802,7 +802,7 @@ async function route(req, res, runtime) {
         const result=await runtime.services.aiOperations.changeAutomation({conversationId:automationMatch[1].toLowerCase(),staffUserId:req.staffPrincipal.id,command:parsed.data});
         return sendJson(res,200,aiAutomationResultSchema.parse(result));
       } catch(error) {
-        if(error instanceof AiOperationsError) return sendError(res,error.status,{code:error.code,category:error.status===409?"conflict":error.status===404?"not_found":"dependency",message:error.message,retryable:false});
+        if(error instanceof AiOperationsError) return sendError(res,error.status,{code:error.code,category:error.status===409?"conflict":error.status===404?"not_found":"dependency",message:error.message,retryable:error.code==="operation_busy"});
         throw error;
       }
     }

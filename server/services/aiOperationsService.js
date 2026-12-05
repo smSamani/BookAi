@@ -18,6 +18,13 @@ function countRows(result){return result.rows.map(row=>({state:row.state,count:N
  * or checkpoint is returned to staff. */
 export function createAiOperationsService({pool,fixtureEnabled=false,workerHealth=()=>({status:"stopped"}),componentHealth={}}={}) {
   if(!pool?.query||!pool?.connect) throw new TypeError("AI operations requires PostgreSQL.");
+  async function opsTransaction(callback){
+    try{return await withTransaction(pool,callback);}catch(error){
+      if(error?.code==="55P03"||error?.cause?.code==="55P03")
+        throw new AiOperationsError("operation_busy","Operation is temporarily busy; refresh and retry.",503);
+      throw error;
+    }
+  }
   async function overview() {
     const [turns,outbox,escalations,conversations,runs,failures,drafts]=await Promise.all([
       pool.query(`SELECT turn.status AS state,count(*) AS count FROM normalized_turns turn
@@ -74,7 +81,7 @@ export function createAiOperationsService({pool,fixtureEnabled=false,workerHealt
     if(!fixtureEnabled) throw new AiOperationsError("fixture_disabled","Automation controls require the isolated BookAi fixture.",503);
     const command=aiAutomationActionSchema.parse(raw);
     const next=command.action==="pause"?"paused_for_human":"active";
-    return withTransaction(pool,async client=>{
+    return opsTransaction(async client=>{
       await client.query("SET LOCAL lock_timeout='12s'");
       const locked=await client.query(`SELECT conversation.status,conversation.automation_generation::text AS generation
         FROM conversations conversation JOIN telegram_customer_consents consent ON consent.identity_id=conversation.channel_identity_id
@@ -109,7 +116,7 @@ export function createAiOperationsService({pool,fixtureEnabled=false,workerHealt
   async function resolveBookingReview({conversationId,staffUserId,command:raw}={}) {
     if(!fixtureEnabled)throw new AiOperationsError("fixture_disabled","Review requires the isolated BookAi fixture.",503);
     const command=aiBookingReviewActionSchema.parse(raw);
-    return withTransaction(pool,async client=>{
+    return opsTransaction(async client=>{
       await client.query("SET LOCAL lock_timeout='12s'");
       const locked=await client.query(`SELECT conversation.status,conversation.automation_generation::text AS generation
         FROM conversations conversation JOIN telegram_customer_consents consent ON consent.identity_id=conversation.channel_identity_id
@@ -118,6 +125,7 @@ export function createAiOperationsService({pool,fixtureEnabled=false,workerHealt
       if(!row)throw new AiOperationsError("conversation_not_found","The Telegram conversation was not found.",404);
       const existing=(await client.query("SELECT * FROM bookai_booking_review_resolutions WHERE operation_id=$1",[command.operationId])).rows[0];
       if(existing){
+        if(existing.outcome==="not_created"&&!existing.core_fence_record_id)throw new AiOperationsError("booking_review_conflict","Historical noncreation review needs current Core evidence.",409);
         if(existing.oversight_conversation_id!==conversationId|| existing.source_turn_id!==command.sourceTurnId||existing.staff_user_id!==staffUserId||existing.outcome!==command.outcome||String(existing.oversight_generation)!==command.expectedGeneration)
           throw new AiOperationsError("booking_review_conflict","The operation is already bound to a different review.",409);
         return aiBookingReviewResultSchema.parse({sourceTurnId:command.sourceTurnId,outcome:existing.outcome,duplicate:true});
@@ -132,14 +140,16 @@ export function createAiOperationsService({pool,fixtureEnabled=false,workerHealt
         FROM booking_idempotency_records record LEFT JOIN bookings booking ON booking.id=record.booking_id
         WHERE record.idempotency_key=$1`,[key])).rows[0];
       const created=core?.status==="completed"&&Boolean(core.booking_id&&core.booking_reference&&core.recorded_reference===core.booking_reference);
-      // In this isolated PostgreSQL fixture the Core booking and its idempotency
-      // record commit atomically. Migration 0033 fences deletion of matching
-      // records; no live migration or external Core absence inference.
-      const notCreated=!core||(core.status==="failed"&&!core.booking_id&&!core.recorded_reference);
+      // A missing committed row is never sufficient. Core must permanently
+      // fence the exact key, serializing against the unique index and any
+      // concurrent booking transaction. Fence and audit commit atomically.
+      const fence=command.outcome==="not_created"
+        ? await createPostgresRepositories({client}).idempotencyRepository.fenceUncreatedBooking({key}):null;
+      const notCreated=fence?.status==="fenced";
       if(command.outcome==="created"?!created:!notCreated)
         throw new AiOperationsError("booking_review_conflict","Core evidence does not support that reviewed outcome.",409);
-      const inserted=await client.query(`INSERT INTO bookai_booking_review_resolutions(operation_id,source_turn_id,source_conversation_id,oversight_conversation_id,oversight_generation,staff_user_id,outcome,booking_reference,authorization_digest)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING RETURNING operation_id`,[command.operationId,pending.id,pending.conversation_id,conversationId,command.expectedGeneration,staffUserId,command.outcome,created?core.booking_reference:null,createHash("sha256").update(JSON.stringify(pending.authorization)).digest("hex")]);
+      const inserted=await client.query(`INSERT INTO bookai_booking_review_resolutions(operation_id,source_turn_id,source_conversation_id,oversight_conversation_id,oversight_generation,staff_user_id,outcome,booking_reference,authorization_digest,core_fence_record_id)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING RETURNING operation_id`,[command.operationId,pending.id,pending.conversation_id,conversationId,command.expectedGeneration,staffUserId,command.outcome,created?core.booking_reference:null,createHash("sha256").update(JSON.stringify(pending.authorization)).digest("hex"),notCreated?fence.record.id:null]);
       if(!inserted.rowCount)throw new AiOperationsError("booking_review_conflict","The exact reservation was already reviewed.",409);
       return aiBookingReviewResultSchema.parse({sourceTurnId:pending.id,outcome:command.outcome,duplicate:false});
     });
@@ -157,7 +167,7 @@ export function createAiOperationsService({pool,fixtureEnabled=false,workerHealt
       return aiFailureReviewResultSchema.parse({operationId:prior.operation_id,kind:prior.kind,recordId:prior.record_id,
         revision:prior.revision,reviewedAt:prior.reviewed_at.toISOString(),duplicate});
     }
-    return withTransaction(pool,async client=>{
+    return opsTransaction(async client=>{
       await client.query("SET LOCAL lock_timeout='12s'");
       // Table name is selected exclusively from the strict fixed enum.
       const locked=await client.query(`SELECT source.id FROM ${sourceTable} source WHERE source.id=$1
@@ -188,23 +198,34 @@ export function createAiOperationsService({pool,fixtureEnabled=false,workerHealt
   }
   async function readHumanMessages({conversationId}={}){
     if(!fixtureEnabled)throw new AiOperationsError("fixture_disabled","Human replies require isolated fixture mode.",503);
-    return withTransaction(pool,async client=>{
-      await client.query("SET LOCAL lock_timeout='12s'");
-      const row=await humanScope(client,conversationId);
-      const messages=(await client.query(`SELECT m.id,m.direction,m.sanitized_text,m.created_at,CASE WHEN m.direction='inbound' THEN 'received' ELSE outbox.status END AS delivery_state
-        FROM messages m LEFT JOIN bookai_human_replies reply ON reply.message_id=m.id AND reply.conversation_id=m.conversation_id
-        LEFT JOIN outbox_messages outbox ON outbox.id=reply.outbox_id AND outbox.message_id=m.id WHERE m.conversation_id=$1 AND m.channel='telegram' AND m.content_type='text'
-        AND m.metadata_json->>'consentEpoch'=$2 AND m.metadata_json->>'automationGeneration'=$3
-        AND ((m.direction='inbound' AND m.sender_type='customer') OR EXISTS(SELECT 1 FROM bookai_human_replies reply WHERE reply.message_id=m.id AND reply.conversation_id=m.conversation_id))
-        ORDER BY m.created_at DESC,m.id DESC LIMIT 30`,[conversationId,row.epoch,row.generation])).rows.reverse();
-      return aiHumanMessageViewSchema.parse({generation:row.generation,consentEpoch:row.epoch,messages:messages.map(m=>({id:m.id,direction:m.direction,text:redactSensitiveText(m.sanitized_text||"").slice(0,4096),deliveryState:m.delivery_state??"unknown",createdAt:m.created_at.toISOString()}))});
-    });
+    // Single statement snapshot of the exact current authorized scope; no
+    // write lock or cross-epoch projection on a read-only staff endpoint.
+    const rows=(await pool.query(`WITH scope AS (
+      SELECT c.id,c.automation_generation::text AS generation,consent.last_command_sequence::text AS epoch
+      FROM conversations c JOIN channel_identities identity ON identity.id=c.channel_identity_id AND identity.channel='telegram'
+      JOIN telegram_customer_consents consent ON consent.identity_id=identity.id
+      WHERE c.id=$1 AND c.status='paused_for_human' AND consent.status='granted' AND consent.notice_version=$2
+    )
+    SELECT scope.generation,scope.epoch,m.* FROM scope LEFT JOIN LATERAL (
+      SELECT message.id,message.direction,message.sanitized_text,message.created_at,
+        CASE WHEN message.direction='inbound' THEN 'received' ELSE outbox.status END AS delivery_state
+      FROM messages message LEFT JOIN bookai_human_replies reply ON reply.message_id=message.id AND reply.conversation_id=message.conversation_id
+      LEFT JOIN outbox_messages outbox ON outbox.id=reply.outbox_id AND outbox.message_id=message.id
+      WHERE message.conversation_id=scope.id AND message.channel='telegram' AND message.content_type='text'
+        AND message.metadata_json->>'consentEpoch'=scope.epoch AND message.metadata_json->>'automationGeneration'=scope.generation
+        AND ((message.direction='inbound' AND message.sender_type='customer') OR reply.message_id IS NOT NULL)
+      ORDER BY message.created_at DESC,message.id DESC LIMIT 30
+    ) m ON true ORDER BY m.created_at ASC,m.id ASC`,[conversationId,TELEGRAM_CONSENT_NOTICE_VERSION])).rows;
+    if(!rows.length)throw new AiOperationsError("human_scope_unavailable","Current consent and human takeover are required.",409);
+    return aiHumanMessageViewSchema.parse({generation:rows[0].generation,consentEpoch:rows[0].epoch,
+      messages:rows.filter(m=>m.id).map(m=>({id:m.id,direction:m.direction,text:redactSensitiveText(m.sanitized_text||"").slice(0,4096),
+        deliveryState:m.delivery_state??"unknown",createdAt:m.created_at.toISOString()}))});
   }
   async function queueHumanReply({conversationId,staffUserId,command:raw}={}){
     if(!fixtureEnabled)throw new AiOperationsError("fixture_disabled","Human replies require isolated fixture mode.",503);
     const command=aiHumanReplyActionSchema.parse(raw),text=redactSensitiveText(command.text);
     const digest=createHash("sha256").update(text).digest("hex");
-    return withTransaction(pool,async client=>{
+    return opsTransaction(async client=>{
       await client.query("SET LOCAL lock_timeout='12s'");
       const row=await humanScope(client,conversationId);
       const prior=(await client.query("SELECT * FROM bookai_human_replies WHERE operation_id=$1",[command.operationId])).rows[0];
