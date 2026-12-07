@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="340" viewBox="0 0 1200 340" role="img" aria-labelledby="title desc">
+  <title id="title">BookAi — Conversations into trusted service actions</title>
+  <desc id="desc">A dark blue product banner with mint accents and an abstract diagram of conversation through an agent to a confirmed booking.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#10263b"/><stop offset="1" stop-color="#08121f"/></linearGradient>
+    <linearGradient id="mint" x1="0" x2="1" y1="0" y2="1"><stop stop-color="#70f4d0"/><stop offset="1" stop-color="#33b9d6"/></linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse"><path d="M32 0H0V32" fill="none" stroke="#96d2ed" stroke-opacity=".07"/></pattern>
+  </defs>
+  <rect width="1200" height="340" rx="24" fill="url(#bg)"/>
+  <rect width="1200" height="340" rx="24" fill="url(#grid)"/>
+  <circle cx="1004" cy="170" r="125" fill="#34dfb4" opacity=".04"/>
+  <circle cx="1004" cy="170" r="104" fill="none" stroke="#75ecd3" stroke-opacity=".13"/>
+  <g font-family="Arial, Helvetica, sans-serif">
+    <g transform="translate(55 43)">
+      <rect width="38" height="38" rx="11" fill="url(#mint)"/>
+      <path d="M12 11h12l4 4v13H10V11zm5 9 4 4 6-7" fill="none" stroke="#09212b" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="50" y="26" fill="#aeeae4" font-size="16" letter-spacing="2.2" font-weight="bold">AGENTIC SERVICE PLATFORM</text>
+    </g>
+    <text x="55" y="164" fill="#f3fbff" font-size="86" font-weight="bold" letter-spacing="-4">Book<tspan fill="#71efd0">Ai</tspan></text>
+    <text x="59" y="213" font-size="29" fill="#e3f0f6" font-weight="bold">Conversations into trusted service actions.</text>
+    <text x="60" y="250" font-size="17" fill="#a9c3d2">Conversational intake · governed workflows · human oversight</text>
+    <rect x="60" y="281" width="297" height="32" rx="16" fill="#142f3d" stroke="#467d84"/>
+    <circle cx="78" cy="297" r="4" fill="#70f4d0"/>
+    <text x="90" y="302" fill="#b5f1e2" font-size="13" font-weight="bold" letter-spacing=".6">MOBILE REPAIR | REFERENCE CASE</text>
+    <path d="M830 109H905V169H950M830 229H905V169M1047 169H1106" fill="none" stroke="#55cdd2" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <g transform="translate(752 71)">
+      <rect width="99" height="76" rx="15" fill="#18384c" stroke="#51809b"/>
+      <path d="M25 17h49a8 8 0 0 1 8 8v20a8 8 0 0 1-8 8H44l-14 12V53h-5a8 8 0 0 1-8-8V25a8 8 0 0 1 8-8Z" fill="#69e7d1" fill-opacity=".12" stroke="#73dacd" stroke-width="2"/>
+      <path d="M32 31h35M32 40h24" stroke="#9cebdc" stroke-width="3" stroke-linecap="round"/>
+    </g>
+    <g transform="translate(752 191)">
+      <rect width="99" height="76" rx="15" fill="#18384c" stroke="#51809b"/>
+      <circle cx="49" cy="28" r="12" fill="none" stroke="#9bded8" stroke-width="3"/>
+      <path d="M26 58c0-13 10-19 23-19s23 6 23 19" stroke="#9bded8" stroke-width="3" fill="none" stroke-linecap="round"/>
+    </g>
+    <g transform="translate(949 120)">
+      <rect width="98" height="98" rx="22" fill="url(#mint)"/>
+      <path d="M28 49h14l9-21 10 42 9-21h9" fill="none" stroke="#09212b" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+      <circle cx="49" cy="49" r="36" fill="none" stroke="#09212b" stroke-opacity=".2"/>
+    </g>
+    <g transform="translate(1086 139)"><rect width="61" height="61" rx="16" fill="#153847" stroke="#64e9c9" stroke-width="2"/><path d="m18 31 9 9 17-20" fill="none" stroke="#7cf4d2" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></g>
+    <text x="1000" y="253" fill="#99c3cf" font-size="12" text-anchor="middle" letter-spacing="1.6">UNDERSTAND · GOVERN · ACT</text>
+  </g>
+</svg>

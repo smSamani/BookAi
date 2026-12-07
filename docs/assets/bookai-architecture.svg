@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="440" viewBox="0 0 1200 440" role="img" aria-labelledby="title desc">
+  <title id="title">BookAi governed orchestration</title><desc id="desc">Telegram intake enters a consent gate, bounded agent route and deterministic workflow engine. Workflow state persists in PostgreSQL; Core API owns booking truth. Outbox and workers deliver messages and staff handles escalation.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0l10 5-10 5Z" fill="#74dccc"/></marker>
+  </defs>
+  <rect width="1200" height="440" rx="20" fill="#0e1e30"/>
+  <g font-family="Arial, Helvetica, sans-serif">
+    <text x="32" y="40" fill="#f4fbff" font-size="21" font-weight="bold">The agent decides intent. The business system controls action.</text>
+    <text x="32" y="64" fill="#9bb6c8" font-size="13">ACTIVE TELEGRAM FIXTURE PATH  |  APPLICATION-OWNED AUTHORITY</text>
+    <g fill="#142e43" stroke="#34566c" stroke-width="1.3">
+      <rect x="32" y="101" width="223" height="103" rx="13"/>
+      <rect x="333" y="101" width="240" height="103" rx="13" stroke="#65cebb"/>
+      <rect x="651" y="101" width="259" height="103" rx="13" stroke="#65cebb"/>
+      <rect x="988" y="101" width="180" height="103" rx="13"/>
+      <rect x="333" y="289" width="240" height="103" rx="13"/>
+      <rect x="651" y="289" width="259" height="103" rx="13"/>
+      <rect x="988" y="289" width="180" height="103" rx="13"/>
+    </g>
+    <g font-size="17" font-weight="bold" fill="#effaff">
+      <text x="50" y="130">Customer ingress</text><text x="351" y="130">Eligibility + Agent SDK</text>
+      <text x="669" y="130">Deterministic workflows</text><text x="1006" y="130">Core API</text>
+      <text x="351" y="318">PostgreSQL</text><text x="669" y="318">Inbox / Outbox</text><text x="1006" y="318">Staff operations</text>
+    </g>
+    <g font-size="13" fill="#9dc1ce">
+      <text x="50" y="155">Telegram Bot API</text><text x="50" y="177">Scoped, consented turns</text>
+      <text x="351" y="155">Redacted input · strict route</text><text x="351" y="177">Models behind explicit adapters</text>
+      <text x="669" y="155">Booking · status · guidance</text><text x="669" y="177">Confirmation &amp; policy checks</text>
+      <text x="1006" y="155">Catalog &amp; price</text><text x="1006" y="177">Booking truth</text>
+      <text x="351" y="343">Scoped workflow state</text><text x="351" y="365">Consent · audit · checkpoints</text>
+      <text x="669" y="343">Redis / BullMQ workers</text><text x="669" y="365">Durable delivery records</text>
+      <text x="1006" y="343">Role-based UI</text><text x="1006" y="365">Operator bot</text>
+    </g>
+    <g fill="none" stroke="#74dccc" stroke-width="2" marker-end="url(#arrow)">
+      <path d="M255 152h78"/><path d="M573 152h78"/><path d="M910 152h78"/>
+      <path d="M453 204v85"/><path d="M780 204v85"/><path d="M651 342h-78"/><path d="M910 342h78"/>
+    </g>
+    <text x="32" y="421" font-size="13" fill="#7396a9">Model output never directly creates a booking. Core, consent, confirmation and staff controls remain authoritative.</text>
+  </g>
+</svg>

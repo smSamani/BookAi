@@ -1,5 +1,8 @@
 # BookAi OKF Update Log
 
+## 2026-12-07
+- **Product README and context assessment**: redesigned private repository landing page; documented modular service-agent positioning, active and legacy technologies, limitations, and source-pinned Donna AI memory comparison. State-based memory is implemented; episodic hybrid retrieval remains a proposed milestone. Documentation only.
+
 ## 2026-12-05
 - **M19 Gemini credential compatibility and connectivity**: current AQ. authorization-key format, exact private validation, verified metadata for all three keys; explicit Flash-Lite dialogue selection for observed Flash transport timeout, shared transport cooldown. No quota bypass.
 - **M18 explicitly authorized Gemini synthetic test**: native Model through official Agents SDK, fixed Flash-Lite/Flash aliases, credential-only standby and shared capped cooldown, fresh provider disclosure and fixed multilingual reply through exact source-turn checkpoint (0036), no arbitrary business text or production.

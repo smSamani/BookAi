@@ -7,7 +7,7 @@ tags: [architecture, agent, orchestration, privacy]
 status: draft
 generated:
   by: openai/gpt-6.2
-  at: 2026-12-05T09:15:00Z
+  at: 2026-12-07T00:00:00Z
 sources:
   - id: sdk-provider
     resource: ../../../agent/src/orchestration/agentsSdk.js
@@ -42,6 +42,9 @@ sources:
   - id: scenario
     resource: ../../../server/tests/telegram-customer-ingress.test.js
     title: Local Core and Telegram orchestration scenario
+  - id: memory-context-assessment
+    resource: ../../../docs/architecture/memory-context-comparison.md
+    title: Comparative source audit of scope, workflow memory and episodic retrieval
   - id: adr-013
     resource: ../../../docs/architecture/decisions/ADR-013-openai-agents-sdk-orchestration.md
     title: Accepted SDK migration direction
@@ -79,3 +82,7 @@ M15: staff pause/review/release advances automation generation; the old failed w
 M16 (separately owner-authorized test only): the explicit supervised BookAiTestbot polling harness forwards one paired private text chat to the same fixture ingress. It verifies bot identity, preserves the runtime's generated schema and mock Model/Core, and uses the real Bot API only for verified dedicated test transport. Default mock paths and all consent, confirmation and Outbox fences stay unchanged. See the fixture runbook for token handling, session expiry and shutdown. No production activation.
 
 M18: explicit owner-selected Gemini fixture mode supplies a native Gemini Model to the existing official SDK runner; Flash-Lite classification and Flash conversation-choice use a shared budget, fixed origin and credential-only standby (not quota hopping). Fresh fixture disclosure/consent, projected fictional text, no contact-field inference, fixed multilingual non-authoritative replies and exact durable per-turn Outbox checkpoint. Booking authority/confirmation and Core remain unchanged. See runbook; no production or free-form domain reply.
+
+## Current context maturity
+
+The active SDK route does not include a recent conversation history window, semantic or hybrid conversation retrieval, or a model-loaded historical reply anchor. Durable application-owned workflow fields, consent scope and per-turn checkpoints are implemented. The [memory/context comparison](../../../docs/architecture/memory-context-comparison.md) records the audited distinctions and proposed next milestone; no runtime change.
