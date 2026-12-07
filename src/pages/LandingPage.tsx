@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { ChevronRight, CheckCircle, Wrench, Smartphone, Calculator, CalendarCheck, PackageSearch, LayoutDashboard } from 'lucide-react';
+import { ChevronRight, CheckCircle, Wrench, Smartphone, Calculator, CalendarCheck, PackageSearch, LayoutDashboard, Brain, Search, Database, ShieldCheck, Network, History } from 'lucide-react';
 import { XRayPhone } from '../components/XRayPhone';
 import { useNavigation } from '../context/NavigationContext';
 import { useBooking } from '../context/BookingContext';
@@ -232,6 +232,36 @@ export const LandingPage: React.FC = () => {
               <div className="font-display font-bold text-lg mb-1">{language === 'tr' ? 'Güvenilir onarım, tam şeffaflık' : 'Reliable repairs, complete transparency'}</div>
               <div className="text-sm text-on-surface-variant">{language === 'tr' ? 'Randevudan cihaz teslimine kadar her adım takip edilir.' : 'From booking to device return, every step is tracked.'}</div>
             </div>
+          </div>
+        </section>
+
+        {/* BookAi intelligence: capability claims describe the isolated reference implementation. */}
+        <section className="scroll-reveal opacity-0 translate-y-8 transition-all duration-700 ease-out [&.reveal-active]:opacity-100 [&.reveal-active]:translate-y-0">
+          <div className="flex flex-wrap items-center gap-4 mb-6">
+            <h2 className="text-2xl md:text-3xl font-display font-bold">{language === 'tr' ? 'Konuşmaları hatırlayan akıllı asistan' : 'An assistant with conversation memory'}</h2>
+            <div className="flex-1 h-px border-t border-dashed border-outline-variant"></div>
+            <span className="text-xs font-mono text-primary-text uppercase tracking-widest">[ MEMORY ENGINE ]</span>
+          </div>
+          <div className="rounded-xl bg-[#10283a] text-white border border-[#285064] p-6 md:p-10 shadow-xl">
+            <div className="flex flex-col md:flex-row gap-5 items-start mb-8">
+              <div className="rounded-xl bg-[#52e0c2]/15 text-[#65f2d3] p-3"><Brain className="w-8 h-8"/></div>
+              <div>
+                <p className="text-[#86e6d6] text-xs font-mono uppercase tracking-widest mb-2">BookAi · Governed Agent Memory</p>
+                <h3 className="text-xl md:text-2xl font-display font-bold">{language === 'tr' ? 'Her müşteriye özel, ilgili ve kontrollü bağlam.' : 'Relevant, private, customer-specific context.'}</h3>
+                <p className="text-slate-300 mt-3 text-sm leading-relaxed">{language === 'tr' ? 'Referans uygulamamız önceki servis konularını bulmak için müşteri bazında izole edilmiş hafıza kullanır. Geçmiş bilgi, yeni bir rezervasyon veya fiyat onayı yerine geçmez.' : 'Our reference implementation recalls prior service topics using a memory engine isolated per customer. Historical discussion never replaces a fresh booking confirmation or authoritative pricing.'}</p>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {[
+                {icon:Brain,title:'Semantic Memory',detail:language==='tr'?'Servis kavramları ve çok dilli eş anlamlılar.':'Domain-specific concept embeddings and multilingual service synonyms.'},
+                {icon:Search,title:'Hybrid Retrieval & Rank Fusion',detail:language==='tr'?'Sözcüksel ve anlamsal eşleşmeleri birleştirir.':'Combines lexical and semantic matches using weighted reciprocal rank fusion.'},
+                {icon:Database,title:'PostgreSQL · pgvector · pg_trgm',detail:language==='tr'?'Kalıcı vektör önbelleği ve sınırlı geçmiş arama.':'Persistent vector cache and bounded historical retrieval; native extensions optional.'},
+                {icon:History,title:'Episodic Memory & Context Builder',detail:language==='tr'?'Sınırlı geçmiş, açık yanıt bağlantıları ve yakın mesajlar.':'Bounded recent history, explicit reply anchors, nearby messages and provenance.'},
+                {icon:Network,title:'Linked Workflow Context',detail:language==='tr'?'İş akışı durumu ve kaynak konuşma bağlantıları.':'Graph-like links between durable workflow state and exact conversation evidence.'},
+                {icon:ShieldCheck,title:'Customer-Scoped Governance',detail:language==='tr'?'İzin kapsamı, 30 günlük erişim ve personel denetimi.':'Consent-scoped retrieval, 30-day retention, withdrawal and human oversight.'},
+              ].map(({icon:Icon,title,detail})=><div key={title} className="rounded-lg border border-[#35586a] bg-[#193447] p-4"><Icon className="w-5 h-5 text-[#65f2d3] mb-2"/><div className="font-semibold text-sm">{title}</div><p className="text-xs text-slate-300 mt-2 leading-relaxed">{detail}</p></div>)}
+            </div>
+            <p className="text-xs text-slate-400 mt-6">{language==='tr'?'İzole referans uygulama · Üretim kullanımı ayrıca değerlendirilmelidir.':'Isolated reference implementation · Production use requires separate validation.'}</p>
           </div>
         </section>
 

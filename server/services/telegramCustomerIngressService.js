@@ -9,7 +9,7 @@ import { telegramError } from "../integrations/telegram/errors.js";
 import { redactSensitiveText } from "../security/redaction.js";
 
 const CHANNEL = "telegram";
-const NOTICE = "Welcome to BookAi. We use automated assistance to help with repair bookings and tracking. You may request human support. Only provide information needed for your repair; in this fixture, optional photo or voice messages may receive synthetic automated processing; optional fictional PDFs may be downloaded and stored temporarily in protected fixture storage for validation; only metadata and captions are used, never parsed document contents. Do not send identity documents, personal photos, passwords or payment details. Reply /consent to allow automated assistance or /stop to withdraw. This is an isolated demo; use fictional information only.";
+const NOTICE = "Welcome to BookAi. We use automated assistance to help with repair bookings and tracking. You may request human support. Only provide information needed for your repair; in this fixture, optional photo or voice messages may receive synthetic automated processing; optional fictional PDFs may be downloaded and stored temporarily in protected fixture storage for validation; only metadata and captions are used, never parsed document contents. For context, the assistant may locally recall relevant service messages from the current consent scope for up to 30 days; derived memory is cleared when consent changes or automation is paused. Source and audit records follow a separate retention policy. Do not send identity documents, personal photos, passwords or payment details. Reply /consent to allow automated assistance or /stop to withdraw. This is an isolated demo; use fictional information only.";
 const DECODER = new TextDecoder("utf-8", { fatal: true });
 const MAX_BODY = 256 * 1024;
 
@@ -96,12 +96,16 @@ export function createTelegramCustomerIngressService({ pool, adapter, recipientT
       const { conversation } = await repos.conversationRepository.findOrCreateActiveConversation({
         customerId: identity.customerId, channelIdentityId: identity.id, createdAt: at, updatedAt: at,
       });
+      const noticeText=fixtureGeminiNotice?GEMINI_FIXTURE_NOTICE:NOTICE;
+      const noticeVariant=fixtureGeminiNotice?GEMINI_FIXTURE_NOTICE_VARIANT:null;
+      const restartMismatchedNotice=consent?.status==="pending"&&command==="consent"&&
+        !await consentRepo.matchesNotice({identityId:identity.id,conversationId:conversation.id,noticeOutboxId:consent.noticeOutboxId,noticeText,noticeVariant});
       const priorNotice=consent?.status==="pending"&&command==="start"&&consent.noticeOutboxId
         ? await repos.outboxRepository.findOutboxMessageById(consent.noticeOutboxId):null;
       const restartFailedNotice=priorNotice&&priorNotice.recipientIdentityId===identity.id&&priorNotice.channel===CHANNEL&&["failed","dead_letter"].includes(priorNotice.status);
-      if ((!consent || consent.status === "withdrawn" && command === "start" || consent.noticeVersion !== TELEGRAM_CONSENT_NOTICE_VERSION || restartFailedNotice)
+      if ((!consent || consent.status === "withdrawn" && command === "start" || consent.noticeVersion !== TELEGRAM_CONSENT_NOTICE_VERSION || restartFailedNotice || restartMismatchedNotice)
         && conversation.status === "active") {
-        const noticeOutboxId = await queueNotice(repos, { conversationId: conversation.id, identityId: identity.id, eventId, at, notice:fixtureGeminiNotice?GEMINI_FIXTURE_NOTICE:NOTICE });
+        const noticeOutboxId = await queueNotice(repos, { conversationId: conversation.id, identityId: identity.id, eventId, at, notice:noticeText });
         consent = await consentRepo.record({ identityId: identity.id, status: "pending", noticeOutboxId,
           sequence, inboundEventId: eventId, command: ["text","media"].includes(command) ? "notice" : command, at });
         // Superseded notice/consent epochs cannot retain fetchable media handles.
@@ -112,9 +116,9 @@ export function createTelegramCustomerIngressService({ pool, adapter, recipientT
       }
       if (command === "consent" && consent?.status === "pending" && conversation.status === "active") {
         const notice = await repos.outboxRepository.findOutboxMessageById(consent.noticeOutboxId);
-        if (notice && notice.recipientIdentityId === identity.id && notice.channel === CHANNEL && ["sent", "delivered", "read"].includes(notice.status) && Number.isSafeInteger(notice.providerMessageSequence) && sequence > notice.providerMessageSequence) {
+        if (notice && await consentRepo.matchesNotice({identityId:identity.id,conversationId:conversation.id,noticeOutboxId:consent.noticeOutboxId,noticeText,noticeVariant,sequence})) {
           await consentRepo.record({ identityId: identity.id, status: "granted", noticeOutboxId: consent.noticeOutboxId,
-            sequence, inboundEventId: eventId, command, at });
+            sequence, inboundEventId: eventId, command, at, conversationId:conversation.id, noticeText, noticeVariant });
         }
         await finish();
         return { ignored: true };

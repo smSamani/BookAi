@@ -27,6 +27,8 @@ import { evaluateUnknownAnswerPolicy } from "../../agent/src/policies/unknownAns
 import { createTicketQuestionFingerprint } from "./ticketQuestionFingerprint.js";
 import { listUnresolvedBookingAuthorizations } from "../repositories/postgres/bookAiBookingAuthorization.js";
 import { createPostgresTelegramConsentRepository } from "../repositories/postgres/postgresTelegramConsentRepository.js";
+import { createBookAiConversationMemory } from "./bookAiConversationMemory.js";
+import { allowsLocalMemoryHints, projectMemoryForModel, memoryRecallRequest, recallServiceTopics } from "../../agent/src/orchestration/conversationMemory.js";
 import { withTransaction } from "../db/transaction.js";
 import { assertGeneratedTestSchema } from "../db/testSafety.js";
 
@@ -42,7 +44,7 @@ const terminal = {
   repair_guidance: new Set(["ready", "escalation_required", "cancelled", "failed", "expired"]),
 };
 const routeSchema = z.strictObject({ type: z.enum(["booking","status","repair_guidance","human_help","unknown"]),
-  classification: intentClassifierResultSchema, policy: languagePolicyResultSchema, evaluatedAt: isoTimestamp });
+  classification: intentClassifierResultSchema, policy: languagePolicyResultSchema, evaluatedAt: isoTimestamp, memoryRecall:z.boolean().optional(),replyClarification:z.boolean().optional() });
 const bookingAuthorizationSchema=z.strictObject({
   workflowId:z.string().uuid(),reviewVersion:z.number().int().positive(),
   consentEpoch:z.string().regex(/^[1-9][0-9]{0,15}$/),automationGeneration:z.string().regex(/^(0|[1-9][0-9]{0,15})$/),
@@ -102,6 +104,7 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
     throw new TypeError("Gemini fixture model requires the exact disclosure mode.");
   // No model or tool gets the database executor.
   const grants = createPostgresTelegramConsentRepository({ executor: pool });
+  const memory=createBookAiConversationMemory({pool,clock});
   const router = createBookAiTurnRouter({ model, modelName, classifierConfig, loadEligibility: async ({ conversationId, normalizedTurnId }) => {
     const grant = await grants.loadTurnGrant({ conversationId, normalizedTurnId });
     return { conversationId, consentGranted: Boolean(grant), automationAllowed: Boolean(grant) };
@@ -178,7 +181,9 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
           }
           // A confirmation must be authored after an accepted review of the exact current version.
           const proof = await client.query(
-            `SELECT MIN(outbox.provider_message_sequence)::text AS review_sequence
+            `SELECT MIN(outbox.provider_message_sequence)::text AS review_sequence,
+               array_agg(DISTINCT message.id::text) AS review_message_ids,
+               array_agg(DISTINCT message.external_message_id) AS review_external_ids
              FROM local_agent_runs run JOIN outbox_messages outbox ON outbox.id=run.outbox_message_id
              JOIN messages message ON message.id=outbox.message_id
              WHERE run.conversation_id=$1 AND run.workflow_id=$2 AND run.workflow_version=$3
@@ -189,12 +194,15 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
           );
           const reviewSequence = Number(proof.rows[0]?.review_sequence);
           const membership = await client.query(
-            `SELECT message.metadata_json->>'channelSequence' AS sequence
+            `SELECT message.metadata_json->>'channelSequence' AS sequence, message.reply_to_message_id::text AS reply_id,
+               message.metadata_json->>'replyToExternalMessageId' AS reply_external_id
              FROM normalized_turn_memberships member JOIN messages message ON message.id=member.message_id
              WHERE member.normalized_turn_id=$1`, [turn.id],
           );
           if (!Number.isSafeInteger(reviewSequence) || reviewSequence < 1 || !membership.rowCount ||
-            !membership.rows.every(row => Number.isSafeInteger(Number(row.sequence)) && Number(row.sequence)>reviewSequence)) {
+            !membership.rows.every(row => Number.isSafeInteger(Number(row.sequence)) && Number(row.sequence)>reviewSequence
+              && (!row.reply_id||proof.rows[0].review_message_ids?.includes(row.reply_id))
+              && (!row.reply_external_id||proof.rows[0].review_external_ids?.includes(row.reply_external_id)))) {
             return { ok: false, error: { code: "BOOKING_CONFIRMATION_REQUIRED", retryable: false } };
           }
           // A permanent Core fence is never another submission. Normal
@@ -309,22 +317,50 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
       const privateFieldPending=Boolean(requireGeminiDisclosure&&(
         ["ASK_CUSTOMER_NAME","ASK_PHONE","ASK_EMAIL","ASK_POSTCODE","ASK_SCHEDULE","SHOW_BOOKING_REVIEW","ASK_CONFIRMATION"].includes(states.booking?.nextAction)||
         ["ASK_STATUS_REFERENCE","ASK_STATUS_VERIFICATION","CLARIFY_STATUS_REFERENCE"].includes(states.status?.nextAction)));
+      // Memory is a read-only, scope-checked hint; never feed historical text
+      // into booking extraction, confirmation, or the external Gemini fixture.
+      let memoryContext=null, retrievedMemory=null;
+      const currentText=parts.filter(p=>p.contract?.type==="text").map(p=>p.contract.text).join(" ");
+      const recall=memoryRecallRequest(currentText);
+      const replyRequested=(await lock.query(`SELECT EXISTS(SELECT 1 FROM normalized_turn_memberships member
+        JOIN messages message ON message.id=member.message_id AND message.conversation_id=member.conversation_id
+        WHERE member.normalized_turn_id=$1 AND member.conversation_id=$2
+          AND (message.reply_to_message_id IS NOT NULL OR message.metadata_json ? 'replyToExternalMessageId')) AS requested`,
+      [turn.id,turn.conversationId])).rows[0]?.requested===true;
+      if(!held&&!record.bookai_result_json&&(!privateFieldPending||replyRequested)){
+        try{
+          const context=await memory.load({...scope,grant,query:currentText,activeWorkflows:Object.entries(states)
+            .filter(([type,state])=>!terminal[type].has(state.status))
+            .map(([type,state])=>({type,id:state.workflowId,status:state.status,nextAction:state.nextAction||null,sourceTurnIds:state.sourceTurnIds}))});
+          retrievedMemory=context;
+          if(context&&!requireGeminiDisclosure&&!privateFieldPending&&allowsLocalMemoryHints(model)&&(context.recent.length||context.replyMissing||context.explicitReply))
+            memoryContext=projectMemoryForModel(context);
+        }catch{try{logger?.warn?.("bookai_memory_unavailable",{phase:"context"});}catch{/* Logging is non-authoritative. */}}
+      }
+      const replyUnavailable=replyRequested&&(!retrievedMemory||retrievedMemory.replyMissing||!retrievedMemory.explicitReply);
       if (!decision) {
         const routing = held ? {route:"human_help",classification:intentClassifierResultSchema.parse({
           intent:"human_help",confidence:1,source:"rule",requiresClarification:false,reasonCodes:["BOOKING_REVIEW_REQUIRED"],
           classifierVersion:"intent-classifier-v1",policyVersion:"intent-policy-v1",
-        })} : await router.route({ normalizedTurn: turn,allowModel:await allowExternalModel(scope,grant,privateFieldPending) });
+        })} : await router.route({ normalizedTurn: turn,memoryContext,allowModel:!recall&&!replyUnavailable&&await allowExternalModel(scope,grant,privateFieldPending) });
         if (routing.route === "blocked") { await finish(lock, turnId, "failed", "consent_scope_blocked"); return { outcome: "blocked" }; }
-        let type = routing.route;
+        let type = routing.route,classification=routing.classification;
         // Explicit rule-based intent switches and a human-help route win. Otherwise
         // deterministic expected fields/confirmation take priority over model routing.
-        if (routing.classification.source !== "rule" && type !== "human_help" &&
+        const replyClarification=replyUnavailable&&!held&&type!=="human_help"&&!routing.classification.reasonCodes.some(code=>HARD_POLICY.has(code));
+        if(replyClarification){
+          type="unknown";
+          classification=intentClassifierResultSchema.parse({intent:"unknown",confidence:0,source:"fallback",requiresClarification:true,
+            reasonCodes:["AMBIGUOUS_INTENT","SAFE_FALLBACK"],classifierVersion:"intent-classifier-v1",policyVersion:"intent-policy-v1"});
+        }else if (routing.classification.source !== "rule" && type !== "human_help" &&
           !routing.classification.reasonCodes.some(code => HARD_POLICY.has(code))) {
           for (const candidate of Object.keys(states)) {
             if (states[candidate] && !terminal[candidate].has(states[candidate].status) && isWorkflowFollowUp(candidate,states[candidate],turn)) { type = candidate; break; }
           }
         }
-        decision=routeSchema.parse({type, classification:routing.classification,policy,evaluatedAt});
+        const memoryRecall=Boolean(recall&&!replyClarification&&!held&&!privateFieldPending&&!routing.classification.reasonCodes.some(code=>HARD_POLICY.has(code)));
+        if(memoryRecall)type="unknown";
+        decision=routeSchema.parse({type, classification,policy,evaluatedAt,...(memoryRecall?{memoryRecall:true}:{}),...(replyClarification?{replyClarification:true}:{})});
         await withTransaction(pool, async client => {
           const current=await createPostgresTelegramConsentRepository({executor:client}).loadTurnGrant({...scope,forUpdate:true});
           if(!sameGrant(current,grant)) throw new Error("Grant changed before route persistence.");
@@ -362,7 +398,21 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
         // a later retry to change the original turn's confirmation clock.
         const bookingExpired=states.booking && Date.parse(workflowEvaluatedAt)-Date.parse(states.booking.updatedAt)>=BOOKING_DRAFT_DEFAULT_INACTIVITY_TTL_MS;
         const scoped=scopedGateway(turn,grant,bookingExpired?null:states.booking,workflowEvaluatedAt);
-        if (stateSchemas[type]) {
+        if((decision.replyClarification||replyUnavailable&&!authorization&&!held&&type!=="human_help"&&!decision.classification.reasonCodes.some(code=>HARD_POLICY.has(code)))) {
+          const language=/[\u0600-\u06ff]/u.test(currentText)?"fa":/(ghablan|yadet)/i.test(currentText)?"fa-Latn":policy.locale==="tr"?"tr":"en";
+          const directive=conversationReplyDirectiveSchema.parse({action:"CONVERSATION_REPLY",conversationId:turn.conversationId,
+            workflowId:turn.id,version:1,kind:"clarify",language});
+          checkpoint={type:"conversation",workflowId:turn.id,workflowVersion:1,directive};
+          await saveResult(turn,grant,checkpoint);
+        }else if(decision.memoryRecall&&recall){
+          const current=await grants.loadTurnGrant(scope);
+          if(!sameGrant(current,grant))throw new Error("Grant changed before memory recap.");
+          const language=/[\u0600-\u06ff]/u.test(currentText)?"fa":/(ghablan|yadet)/i.test(currentText)?"fa-Latn":policy.locale==="tr"?"tr":"en";
+          const directive=conversationReplyDirectiveSchema.parse({action:"CONVERSATION_REPLY",conversationId:turn.conversationId,
+            workflowId:turn.id,version:1,kind:"recall",language,topics:recallServiceTopics(retrievedMemory,recall)});
+          checkpoint={type:"conversation",workflowId:turn.id,workflowVersion:1,directive};
+          await saveResult(turn,grant,checkpoint);
+        }else if (stateSchemas[type]) {
           let previousState=states[type]||null;
           const expired=previousState&&(type==="booking"?bookingExpired:Date.parse(workflowEvaluatedAt)>=Date.parse(previousState.expiresAt));
           if(previousState&&(expired||(terminal[type].has(previousState.status)&&previousState.lastAppliedTurnId!==turn.id))) previousState=null;
@@ -385,9 +435,11 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
               const current=await grants.loadTurnGrant(scope);
               if(!sameGrant(current,grant))throw new Error("Grant changed before conversation reply.");
               const selected=await dialogueProvider.choose({text:question,policyLocale:policy.locale,
-                activeWorkflow:Object.keys(states).find(key=>!terminal[key].has(states[key].status))||null,allowModel:await allowExternalModel(scope,grant,privateFieldPending)});
+                activeWorkflow:retrievedMemory?.replyMissing||retrievedMemory?.explicitReply
+                  ? (retrievedMemory.activeWorkflows.find(w=>w.sourceTurnIds?.includes(retrievedMemory.explicitReply?.sourceTurnId))?.type||null)
+                  : (Object.keys(states).find(key=>!terminal[key].has(states[key].status))||null),memoryContext:dialogueProvider.allowsHistoricalHints===true?memoryContext:null,allowModel:await allowExternalModel(scope,grant,privateFieldPending)});
               const directive=conversationReplyDirectiveSchema.parse({action:"CONVERSATION_REPLY",conversationId:turn.conversationId,
-                workflowId:turn.id,version:1,...selected});
+                workflowId:turn.id,version:1,...selected,...(retrievedMemory?.replyMissing?{kind:"clarify"}:{})});
               checkpoint={type:"conversation",workflowId:turn.id,workflowVersion:1,directive};
             }
           }else {
@@ -466,9 +518,15 @@ export function createBookAiTurnProcessor({ pool, repositories, model, modelName
     }
   }
 
+  let lastMemoryExpiry=0;
   async function scanOnce({ limit = 20 } = {}) {
     await verifyFixtureSchema();
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new TypeError("Invalid scan limit.");
+    const now=new Date(clock()).getTime();
+    if(now-lastMemoryExpiry>=60_000||now<lastMemoryExpiry){
+      lastMemoryExpiry=now;
+      try{await memory.purgeExpired();}catch{try{logger?.warn?.("bookai_memory_unavailable",{phase:"expiry"});}catch{/* No source retention is changed. */}}
+    }
     const result = await pool.query(
       `SELECT turn.id FROM normalized_turns turn JOIN conversations conversation ON conversation.id=turn.conversation_id
        JOIN channel_identities identity ON identity.id=conversation.channel_identity_id

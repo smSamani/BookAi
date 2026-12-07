@@ -1,6 +1,7 @@
 # BookAi OKF Update Log
 
 ## 2026-12-07
+- **M20 customer-scoped memory**: derived PostgreSQL vector index (0037), 30-day/400-message bounded evidence, reply anchoring, service-topic embeddings, lexical and semantic weighted RRF, optional native pgvector/pg_trgm, exact workflow evidence links, fixed recall replies, fresh consent v4 and expiry/invalidation. No historical memory sent to Gemini; no booking authority changes. Product presentation updated.
 - **Product README and context assessment**: redesigned private repository landing page; documented modular service-agent positioning, active and legacy technologies, limitations, and source-pinned Donna AI memory comparison. State-based memory is implemented; episodic hybrid retrieval remains a proposed milestone. Documentation only.
 
 ## 2026-12-05

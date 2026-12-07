@@ -1,3 +1,4 @@
+import { createBookAiConversationMemory } from "../services/bookAiConversationMemory.js";
 import assert from "node:assert/strict";
 import { createTurnAssemblyService } from "../services/turnAssembly.js";
 import { resolveTurnAssemblyConfig } from "../config/turnAssembly.js";
@@ -127,6 +128,116 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
     await repos.conversationRepository.updateConversationActivity(fixture.conversation.id, { language: "en" });
     return { ...fixture, turnId, message };
   }
+
+  it("isolates durable hybrid memory by client, current grant, reply and retention", {timeout:30000}, async()=>{
+    const a=await grantAndTurn(200001,1);
+    const b=await grantAndTurn(200002,20);
+    await database.pool.query("UPDATE normalized_turns SET status='completed' WHERE id=ANY($1::uuid[])",[[a.turnId,b.turnId]]);
+    // Use a real fixture ingress message and separate turn for each customer.
+    await send(200001,5,4,"My iPhone display cracked");
+    await send(200002,5,23,"Samsung battery warranty");
+    const am=(await repos.messageRepository.listMessagesForConversation(a.conversation.id)).find(m=>m.body==="My iPhone display cracked");
+    const bm=(await repos.messageRepository.listMessagesForConversation(b.conversation.id)).find(m=>m.body==="Samsung battery warranty");
+    const at=await seedTurn(a.conversation.id,[am]),bt=await seedTurn(b.conversation.id,[bm]);
+    await database.pool.query("UPDATE normalized_turns SET status='completed' WHERE id=ANY($1::uuid[])",[[at,bt]]);
+    await send(200001,6,5,"What did we discuss about screen?");
+    const follow=(await repos.messageRepository.listMessagesForConversation(a.conversation.id)).find(m=>m.body==="What did we discuss about screen?");
+    const turn=await seedTurn(a.conversation.id,[follow]);
+    await database.pool.query("UPDATE messages SET metadata_json=metadata_json || jsonb_build_object('replyToExternalMessageId',$2::text) WHERE id=$1",[follow.id,am.externalMessageId]);
+    // Ensure deterministic chronology regardless of the fixture timer resolution.
+    await database.pool.query("UPDATE normalized_turns SET created_at=created_at+interval '1 hour' WHERE id=$1",[turn]);
+    const grant=await consentRepo.loadTurnGrant({conversationId:a.conversation.id,normalizedTurnId:turn});
+    const memory=createBookAiConversationMemory({pool:database.pool});
+    const input={conversationId:a.conversation.id,normalizedTurnId:turn,grant,query:"broken screen"};
+    await database.pool.query("UPDATE telegram_customer_consents SET notice_version='telegram-consent-v3' WHERE identity_id=$1",[a.identity.id]);
+    assert.equal(await memory.load(input),null);
+    await database.pool.query("UPDATE telegram_customer_consents SET notice_version='telegram-consent-v4' WHERE identity_id=$1",[a.identity.id]);
+    const context=await memory.load(input);
+    assert.equal(context.explicitReply.id,am.id);
+    assert.equal(context.recalled[0].id,am.id);
+    assert.ok(!JSON.stringify(context).includes("Samsung battery warranty"));
+    if(process.env.REQUIRE_MEMORY_NATIVE==="true")assert.deepEqual(context.retrievalMode,{vectorBackend:"pgvector",lexicalBackend:"pg_trgm"});
+    const filtered=await memory.load({...input,speaker:"agent"});
+    assert.deepEqual(filtered.recalled,[]);
+    await database.pool.query("UPDATE messages SET metadata_json=metadata_json || jsonb_build_object('replyToExternalMessageId',$2::text) WHERE id=$1",[follow.id,bm.externalMessageId]);
+    const missing=await memory.load(input);
+    assert.equal(missing.replyMissing,true);assert.equal(missing.explicitReply,null);
+    await database.pool.query("UPDATE messages SET metadata_json=metadata_json || jsonb_build_object('replyToExternalMessageId',$2::text) WHERE id=$1",[follow.id,am.externalMessageId]);
+
+    const cache=await database.pool.query("SELECT message_id,embedding_model,embedding FROM bookai_conversation_memory WHERE conversation_id=$1",[a.conversation.id]);
+    assert.ok(cache.rows.some(r=>r.message_id===am.id&&r.embedding.length===96));
+    assert.deepEqual(await memory.load(input),context);
+    await database.pool.query("UPDATE messages SET sanitized_text='camera lens' WHERE id=$1",[am.id]);
+    assert.equal((await database.pool.query("SELECT count(*)::int n FROM bookai_conversation_memory WHERE message_id=$1",[am.id])).rows[0].n,0);
+    const modified=await memory.load(input);
+    assert.equal(modified.explicitReply.text,"camera lens");
+    await database.pool.query("UPDATE messages SET sanitized_text='Hello' WHERE id=$1",[am.id]);
+    await memory.load(input);
+    assert.equal((await database.pool.query("SELECT count(*)::int n FROM bookai_conversation_memory WHERE message_id=$1",[am.id])).rows[0].n,0);
+    await database.pool.query("UPDATE messages SET sanitized_text=$2 WHERE id=$1",[am.id,am.body]);
+    assert.deepEqual(await memory.load(input),context);
+    assert.equal(await memory.load({...input,conversationId:b.conversation.id}),null);
+    // Physically purge only expired derived vectors; original evidence remains.
+    const expired=createBookAiConversationMemory({pool:database.pool,clock:()=>new Date(Date.parse(am.createdAt)+30*86400000)});
+    const boundary=await expired.load(input);
+    assert.equal(boundary.explicitReply,null);assert.equal(boundary.replyMissing,true);
+    assert.ok(!boundary.recent.some(row=>row.id===am.id));
+    const allExpired=createBookAiConversationMemory({pool:database.pool,clock:()=>new Date(Date.now()+31*86400000)});
+    await allExpired.purgeExpired();
+    assert.equal((await database.pool.query("SELECT count(*)::int n FROM bookai_conversation_memory WHERE conversation_id=$1",[a.conversation.id])).rows[0].n,0);
+    assert.equal((await database.pool.query("SELECT count(*)::int n FROM messages WHERE id=$1",[am.id])).rows[0].n,1);
+    await memory.load(input);
+    const runtimeEnv={...env,NODE_ENV:"test",PERSISTENCE_DRIVER:"postgres",TEST_DATABASE_URL:process.env.TEST_DATABASE_URL,
+      DATABASE_SSL:"disable",MESSAGING_IDENTITY_ENCRYPTION_KEY:Buffer.alloc(32,17).toString("base64")};
+    const runtime=await createRuntime({env:runtimeEnv,pool:database.pool,ownPool:false,telegramCustomerFetch:async()=>{throw new Error("No external provider");}});
+    try{
+      const model={async getResponse(){throw new Error("Recall must be local");},async *getStreamedResponse(){throw new Error("No stream");}};
+      const processor=createBookAiTurnProcessor({pool:database.pool,repositories:repos,model,
+        gateway:{async invoke(){throw new Error("Recall must not use business tools");}},
+        knowledgeGateway:{async getApprovedGuidance(){throw new Error("No knowledge provider");}},
+        customerResponseOutbox:runtime.services.customerResponseOutbox,conversationLanguage:runtime.services.conversationLanguage,
+        ticketDeduplication:runtime.services.ticketDeduplication,escalation:runtime.services.escalation});
+      assert.deepEqual(await processor.processReadyTurn(turn),{outcome:"completed",route:"conversation"});
+      const run=(await database.pool.query("SELECT outbox_message_id FROM local_agent_runs WHERE source_turn_id=$1",[turn])).rows[0];
+      assert.equal((await dispatcher.process(run.outbox_message_id)).outcome,"sent");
+      assert.match(sends.at(-1).text,/screen\/display/i);
+      assert.doesNotMatch(sends.at(-1).text,/Samsung|battery|warranty/i);
+      assert.equal((await database.pool.query("SELECT count(*)::int n FROM bookings")).rows[0].n,0);
+      // An unavailable explicit reply cannot inherit an unrelated current
+      // workflow, even when the model suggests booking.
+      await send(200001,8,6,"Could you explain that?");
+      const ambiguous=(await repos.messageRepository.listMessagesForConversation(a.conversation.id)).find(m=>m.body==="Could you explain that?");
+      const ambiguousTurn=await seedTurn(a.conversation.id,[ambiguous]);
+      await database.pool.query("UPDATE normalized_turns SET created_at=created_at+interval '2 hours' WHERE id=$1",[ambiguousTurn]);
+      await database.pool.query("UPDATE messages SET metadata_json=metadata_json || jsonb_build_object('replyToExternalMessageId',$2::text) WHERE id=$1",[ambiguous.id,bm.externalMessageId]);
+      let ambiguousModelCalls=0;
+      const misleadingModel={providerKind:"bookai-local-fixture",async getResponse(){
+        ambiguousModelCalls++;
+        return {usage:new Usage({requests:1,inputTokens:5,outputTokens:2,totalTokens:7}),
+          output:[{type:"message",role:"assistant",status:"completed",content:[{type:"output_text",text:JSON.stringify({intent:"booking",confidence:1})}]}]};
+      },async *getStreamedResponse(){throw new Error("No stream");}};
+      const uncertain=createBookAiTurnProcessor({pool:database.pool,repositories:repos,model:misleadingModel,
+        gateway:{async invoke(){throw new Error("Ambiguous reply must not invoke a business tool");}},
+        knowledgeGateway:{async getApprovedGuidance(){throw new Error("No knowledge provider");}},
+        dialogueProvider:{allowsHistoricalHints:true,async choose(){throw new Error("Missing anchor uses fixed local clarification");}},
+        customerResponseOutbox:runtime.services.customerResponseOutbox,conversationLanguage:runtime.services.conversationLanguage,
+        ticketDeduplication:runtime.services.ticketDeduplication,escalation:runtime.services.escalation});
+      assert.deepEqual(await uncertain.processReadyTurn(ambiguousTurn),{outcome:"completed",route:"conversation"});
+      const uncertainRun=(await database.pool.query("SELECT outbox_message_id FROM local_agent_runs WHERE source_turn_id=$1",[ambiguousTurn])).rows[0];
+      assert.equal((await dispatcher.process(uncertainRun.outbox_message_id)).outcome,"sent");
+      assert.match(sends.at(-1).text,/tell me a little more/);
+      assert.equal(ambiguousModelCalls,0);
+      assert.equal((await database.pool.query("SELECT count(*)::int n FROM bookings")).rows[0].n,0);
+    }finally{await runtime.close();}
+    await database.pool.query("UPDATE conversations SET status='paused_for_human' WHERE id=$1",[a.conversation.id]);
+    assert.equal((await database.pool.query("SELECT count(*)::int n FROM bookai_conversation_memory WHERE conversation_id=$1",[a.conversation.id])).rows[0].n,0);
+    await database.pool.query("UPDATE conversations SET status='active' WHERE id=$1",[a.conversation.id]);
+    await assert.rejects(database.pool.query("UPDATE conversations SET automation_generation=0 WHERE id=$1",[a.conversation.id]),/generation cannot decrease/);
+    assert.equal(await memory.load(input),null);
+    await send(200001,10,7,"/stop");
+    assert.equal((await database.pool.query("SELECT count(*)::int AS n FROM bookai_conversation_memory WHERE conversation_id=$1",[a.conversation.id])).rows[0].n,0);
+    assert.equal(await memory.load(input),null);
+  });
 
   it("requires explicit Gemini fixture disclosure and delivers a bounded dialogue reply through the durable Outbox", {timeout:30000}, async()=>{
     const runtimeEnv={...env,NODE_ENV:"test",PERSISTENCE_DRIVER:"postgres",TEST_DATABASE_URL:process.env.TEST_DATABASE_URL,
@@ -272,10 +383,11 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
         config:resolveTurnAssemblyConfig({env:{TURN_ASSEMBLY_ENABLED:"true"},queue:{enabled:true}}),
         clock:()=>new Date(assemblyTime),
       });
-      async function bookingTurn(text, deliver=true, expectDeferred=false, expectedRoute="booking") {
+      async function bookingTurn(text, deliver=true, expectDeferred=false, expectedRoute="booking", replyExternal=null) {
         await send(user,(lastSequence.get(user)||0)+1,event++,text);
         const messages=await repos.messageRepository.listMessagesForConversation(b.conversation.id);
         const message=messages.filter(m=>m.direction==="inbound").at(-1);
+        if(replyExternal)await database.pool.query("UPDATE messages SET metadata_json=metadata_json || jsonb_build_object('replyToExternalMessageId',$2::text) WHERE id=$1",[message.id,replyExternal]);
         assemblyTime=Math.max(Date.now(),assemblyTime);
         const attached=await assembly.enqueueMessage({conversationId:b.conversation.id,messageId:message.id});
         const turnId=attached.turn.id;
@@ -314,12 +426,18 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
       assert.equal((await dispatcher.process(step.run.outbox_message_id)).outcome,"sent");
       const interrupted=await bookingTurn("Where is my repair?",true,false,"status");
       assert.equal(interrupted.run.directive,"ASK_STATUS_REFERENCE");
+      const externalFor=async outboxId=>(await database.pool.query("SELECT message.external_message_id FROM outbox_messages outbox JOIN messages message ON message.id=outbox.message_id WHERE outbox.id=$1",[outboxId])).rows[0].external_message_id;
+      const wrongAnchor=await bookingTurn("CONFIRM",true,false,"booking",await externalFor(interrupted.run.outbox_message_id));
+      assert.equal(wrongAnchor.run.directive,"SAFE_FAILURE");
+      assert.equal(await count(),0);
+      const exactReviewExternal=await externalFor(step.run.outbox_message_id);
+      assert.ok(exactReviewExternal);
       // Inject a local DB checkpoint failure after Core has accepted the booking.
       await database.pool.query(`CREATE FUNCTION fixture_fail_booking_checkpoint() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN IF NEW.bookai_result_json->'directive'->>'action'='BOOKING_CREATED' THEN RAISE EXCEPTION 'synthetic checkpoint failure'; END IF; RETURN NEW; END $$;
         CREATE TRIGGER fixture_fail_booking_checkpoint BEFORE UPDATE OF bookai_result_json ON normalized_turns
         FOR EACH ROW EXECUTE FUNCTION fixture_fail_booking_checkpoint();`);
-      const confirmation=await bookingTurn("CONFIRM",false,true);
+      const confirmation=await bookingTurn("CONFIRM",false,true,"booking",exactReviewExternal);
       assert.equal(await count(),1);
       assert.ok((await database.pool.query("SELECT bookai_booking_authorization_json FROM normalized_turns WHERE id=$1",[confirmation.turnId])).rows[0].bookai_booking_authorization_json);
       await database.pool.query("DROP TRIGGER fixture_fail_booking_checkpoint ON normalized_turns");
@@ -595,6 +713,32 @@ describe("BookAi Telegram durable customer inbox, consent and mock Outbox", { sk
     assert.equal(messages.filter(m => m.direction === "inbound").length, 1);
     assert.equal(messages.find(m => m.direction === "inbound").body, "Synthetic repair inquiry");
     assert.ok(!messages.some(m => m.body.includes("pre-consent")));
+  });
+
+  it("requires a fresh delivered v4 memory notice after a pending legacy or mismatched notice",async()=>{
+    await send(200001,1,1,"/start");
+    const original=await noticeFor(200001);
+    assert.equal((await dispatcher.process(original.consent.noticeOutboxId)).outcome,"sent");
+    assert.match(sends.at(-1).text,/locally recall relevant service messages/);
+    // Simulate a delivered legacy notice that was awaiting a user's opt-in at deploy.
+    await database.pool.query("UPDATE telegram_customer_consents SET notice_version='telegram-consent-v3' WHERE identity_id=$1",[original.identity.id]);
+    await database.pool.query("UPDATE messages SET metadata_json=jsonb_set(metadata_json,'{version}',to_jsonb('telegram-consent-v3'::text)) WHERE id=(SELECT message_id FROM outbox_messages WHERE id=$1)",[original.consent.noticeOutboxId]);
+    await send(200001,3,2,"/consent");
+    let renewed=await noticeFor(200001);
+    assert.equal(renewed.consent.status,"pending");
+    assert.equal(renewed.consent.noticeVersion,"telegram-consent-v4");
+    assert.notEqual(renewed.consent.noticeOutboxId,original.consent.noticeOutboxId);
+    assert.equal((await dispatcher.process(renewed.consent.noticeOutboxId)).outcome,"sent");
+    // A current-version row is insufficient if the actual delivered notice doesn't match.
+    await database.pool.query("UPDATE messages SET metadata_json=jsonb_set(metadata_json,'{version}',to_jsonb('telegram-consent-v3'::text)) WHERE id=(SELECT message_id FROM outbox_messages WHERE id=$1)",[renewed.consent.noticeOutboxId]);
+    await send(200001,5,3,"/consent");
+    const fresh=await noticeFor(200001);
+    assert.equal(fresh.consent.status,"pending");assert.notEqual(fresh.consent.noticeOutboxId,renewed.consent.noticeOutboxId);
+    assert.equal((await dispatcher.process(fresh.consent.noticeOutboxId)).outcome,"sent");
+    assert.match(sends.at(-1).text,/locally recall relevant service messages/);
+    await send(200001,7,4,"/consent");
+    const grant=await consentRepo.find(original.identity.id);
+    assert.equal(grant.status,"granted");assert.equal(grant.lastCommandSequence,7);
   });
 
   it("recovers a terminal failed notice only via explicit fresh start and ignores deep-link payload",async()=>{

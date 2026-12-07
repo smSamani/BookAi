@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { registerLocalMemoryModel } from "../../agent/src/orchestration/conversationMemory.js";
 // Default: mock providers and explicitly local disposable fixture targets.
 // Explicit Telegram test mode is a separate supervised, single-chat transport;
 // the model, Core, database, and queue remain synthetic/local.
@@ -128,11 +129,11 @@ try {
   const credential=await runtime.services.serviceAuth.createCredential({serviceIdentityId:identity.id,expiresAt:new Date(Date.now()+3600000).toISOString()});
   gateway=createAgentToolGateway({config:resolveToolGatewayConfig({env:{NODE_ENV:"test",AGENT_TOOL_GATEWAY_ENABLED:"true",
     CORE_API_BASE_URL:baseUrl,AGENT_SERVICE_IDENTITY_ID:identity.id,AGENT_SERVICE_TOKEN:credential.token}})});
-  const model={async getResponse(request){
+  const model=registerLocalMemoryModel({providerKind:"bookai-local-fixture",async getResponse(request){
     const intent=JSON.stringify(request.input).includes("Synthetic status inquiry")?"status":"unknown";
     return {usage:new Usage({requests:1,inputTokens:10,outputTokens:5,totalTokens:15}),
       output:[{type:"message",role:"assistant",status:"completed",content:[{type:"output_text",text:JSON.stringify({intent,confidence:0.9})}]}]};
-  },async *getStreamedResponse(){throw new Error("No streaming in synthetic fixture.");}};
+  },async *getStreamedResponse(){throw new Error("No streaming in synthetic fixture.");}});
   await runtime.startBookAiFixture({model:geminiProvider?.model(GEMINI_ROUTER_MODEL)||model,
     ...(geminiProvider?{modelName:GEMINI_ROUTER_MODEL,classifierConfig:{timeoutMs:12000,supportedLanguages:["en","tr","fa","fa-Latn"]},dialogueProvider:createAgentsSdkDialogueProvider({model:geminiProvider.model(geminiDialogueModel)})}:{}),
     gateway,knowledgeGateway:runtime.services.knowledgeGateway,intervalMs:100});

@@ -46,6 +46,7 @@ const migrationFiles = [
   "0034_bookai_human_takeover_replies.sql",
   "0035_bookai_core_booking_fence.sql",
   "0036_bookai_conversation_reply.sql",
+  "0037_bookai_conversation_memory.sql",
 ];
 
 async function readMigrationSql() {
@@ -110,7 +111,7 @@ describe("migration discovery and static safety", () => {
       first.map(({ filename, version, checksum }) => ({ filename, version, checksum })),
       second.map(({ filename, version, checksum }) => ({ filename, version, checksum })),
     );
-    assert.deepEqual(first.map(({ version }) => version), ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019", "0020", "0021", "0022", "0023", "0024", "0025", "0026", "0027", "0028", "0029", "0030", "0031", "0032", "0033", "0034", "0035", "0036"]);
+    assert.deepEqual(first.map(({ version }) => version), ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019", "0020", "0021", "0022", "0023", "0024", "0025", "0026", "0027", "0028", "0029", "0030", "0031", "0032", "0033", "0034", "0035", "0036", "0037"]);
   });
 
   it("rejects duplicate migration versions", async () => {
@@ -181,6 +182,7 @@ describe("migration discovery and static safety", () => {
       "escalation_ticket_events",
       "escalation_ticket_notifications",
       "escalation_ticket_answers",
+      "bookai_conversation_memory",
     ]) {
       assert.match(sql, new RegExp(`CREATE TABLE(?: IF NOT EXISTS)? ${table}\\b`));
     }
@@ -190,7 +192,18 @@ describe("migration discovery and static safety", () => {
     assert.match(sql, /NUMERIC\(12, 2\)/);
     assert.doesNotMatch(sql, /(?:REAL|DOUBLE PRECISION|FLOAT)\b/i);
     assert.match(sql, /TIMESTAMPTZ/);
-    assert.doesNotMatch(sql, /(?:DROP DATABASE|DROP SCHEMA|DROP TABLE|TRUNCATE|DELETE FROM)\b/i);
+    // Derived memory purge is intentional and scoped; no source/business
+    // deletion is permitted. Exempt only the three exact trigger statements.
+    let noDerivedPurge=sql;
+    for(const statement of [
+      "DELETE FROM bookai_conversation_memory WHERE conversation_id = NEW.id;",
+      "DELETE FROM bookai_conversation_memory memory USING conversations c\n    WHERE memory.conversation_id = c.id AND c.channel_identity_id = target_identity;",
+      "DELETE FROM bookai_conversation_memory WHERE message_id = NEW.id;",
+    ]){
+      assert.ok(noDerivedPurge.includes(statement));
+      noDerivedPurge=noDerivedPurge.replace(statement,"");
+    }
+    assert.doesNotMatch(noDerivedPurge, /(?:DROP DATABASE|DROP SCHEMA|DROP TABLE|TRUNCATE|DELETE FROM)\b/i);
     assert.doesNotMatch(sql, /(?:gemini|openai|api[_-]?key|sk-[A-Za-z0-9]{12,})/i);
     assert.match(runner, /pg_advisory_lock/);
     assert.match(runner, /BEGIN/);

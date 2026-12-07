@@ -1,7 +1,7 @@
 import { requiredUuid, timestamp } from "./messagingValidation.js";
 import { repositoryConflict } from "../repositoryErrors.js";
 
-const NOTICE_VERSION = "telegram-consent-v3";
+const NOTICE_VERSION = "telegram-consent-v4";
 const statuses = new Set(["pending", "granted", "withdrawn"]);
 const commands = new Set(["start", "consent", "stop", "notice"]);
 
@@ -17,12 +17,33 @@ export function createPostgresTelegramConsentRepository({ executor } = {}) {
     return row ? { identityId: row.identity_id, status: row.status, noticeVersion: row.notice_version,
       noticeOutboxId: row.notice_outbox_id, lastCommandSequence: Number(row.last_command_sequence) } : null;
   }
-  async function record({ identityId, status, noticeOutboxId = null, sequence, inboundEventId, command, at } = {}) {
+  async function matchesNotice({identityId,conversationId,noticeOutboxId,noticeText,noticeVariant=null,sequence=null}={}){
+    if(!noticeOutboxId||typeof noticeText!=="string"||!noticeText)return false;
+    const result=await executor.query(`SELECT EXISTS(
+      SELECT 1 FROM outbox_messages outbox JOIN messages message ON message.id=outbox.message_id
+        AND message.conversation_id=outbox.conversation_id
+      WHERE outbox.id=$1 AND outbox.recipient_identity_id=$2 AND outbox.conversation_id=$3 AND outbox.channel='telegram'
+        AND message.channel='telegram' AND message.direction='outbound' AND message.sender_type='system'
+        AND message.recipient_channel_identity_id=$2
+        AND message.metadata_json->>'control'='consent_notice' AND message.metadata_json->>'version'=$4
+        AND message.metadata_json->>'fixtureProvider' IS NOT DISTINCT FROM $5::text
+        AND message.body=$6 AND message.sanitized_text=$6
+        AND outbox.content_json->>'type'='text' AND outbox.content_json->>'text'=$6
+        AND ($7::bigint IS NULL OR (outbox.status IN ('sent','delivered','read')
+          AND message.status IN ('sent','delivered','read') AND outbox.provider_message_sequence<$7))
+      ) AS matches`,[requiredUuid(noticeOutboxId,"noticeOutboxId"),requiredUuid(identityId,"identityId"),
+      requiredUuid(conversationId,"conversationId"),NOTICE_VERSION,noticeVariant,noticeText,sequence]);
+    return result.rows[0]?.matches===true;
+  }
+
+  async function record({ identityId, status, noticeOutboxId = null, sequence, inboundEventId, command, at, conversationId, noticeText, noticeVariant } = {}) {
     requiredUuid(identityId, "identityId"); requiredUuid(inboundEventId, "inboundEventId");
     if (noticeOutboxId !== null) requiredUuid(noticeOutboxId, "noticeOutboxId");
     if (!statuses.has(status) || !commands.has(command) || !Number.isSafeInteger(sequence) || sequence < 1) {
       throw new TypeError("Invalid Telegram consent decision.");
     }
+    if(status==="granted"&&!await matchesNotice({identityId,conversationId,noticeOutboxId,noticeText,noticeVariant,sequence}))
+      throw repositoryConflict("An accepted current consent notice is required.");
     const now = timestamp(at, "recordedAt");
     // Caller uses an identity-serialized transaction. The sequence guard also
     // prevents an older command from reversing a newer decision.
@@ -87,7 +108,7 @@ export function createPostgresTelegramConsentRepository({ executor } = {}) {
     const row = result.rows[0];
     return row ? Object.freeze({ conversationId: row.id, consentEpoch: row.epoch, automationGeneration: row.automation_generation }) : null;
   }
-  return Object.freeze({ find, record, loadEligibility, loadTurnGrant });
+  return Object.freeze({ find, matchesNotice, record, loadEligibility, loadTurnGrant });
 }
 
 export { NOTICE_VERSION as TELEGRAM_CONSENT_NOTICE_VERSION };

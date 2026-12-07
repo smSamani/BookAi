@@ -71,7 +71,7 @@ The automated fixture suite (not the interactive default seed) exercises bounded
 node --test server/tests/telegram-customer-media.test.js server/tests/media-processing-postgres.test.js
 ```
 
-The runtime requires `MEDIA_PROCESSING_ENABLED=true`, `MEDIA_STORAGE_DRIVER=local`, a dedicated absolute temporary `MEDIA_STORAGE_LOCAL_ROOT`, and both `MEDIA_TRANSCRIPTION_PROVIDER=fake` and `MEDIA_IMAGE_DESCRIPTION_PROVIDER=fake`; the test manages those resources itself. Consent v3 is required; prior notice versions require fresh notice delivery and opt-in. Raw PDFs are temporarily retained in protected local fixture storage for bounded signature validation, but neither parsed/rendered nor sent to models/providers. Videos, non-PDF documents, voice captions and real provider processing are not supported in this fixture. Raw provider references are encrypted and scope-bound, then atomically revoked on terminal status, withdrawal or takeover; existing protected media retention rules apply to local fixture bytes.
+The runtime requires `MEDIA_PROCESSING_ENABLED=true`, `MEDIA_STORAGE_DRIVER=local`, a dedicated absolute temporary `MEDIA_STORAGE_LOCAL_ROOT`, and both `MEDIA_TRANSCRIPTION_PROVIDER=fake` and `MEDIA_IMAGE_DESCRIPTION_PROVIDER=fake`; the test manages those resources itself. Consent v4 is required; prior notice versions require fresh notice delivery and opt-in. Raw PDFs are temporarily retained in protected local fixture storage for bounded signature validation, but neither parsed/rendered nor sent to models/providers. Videos, non-PDF documents, voice captions and real provider processing are not supported in this fixture. Raw provider references are encrypted and scope-bound, then atomically revoked on terminal status, withdrawal or takeover; existing protected media retention rules apply to local fixture bytes.
 
 
 ### Fixture media format matrix
@@ -131,3 +131,20 @@ Use the same loopback test DB/Redis and private Telegram token as above. The pro
 A single shared budget permits at most 24 generation attempts per session and 4 per rolling minute. Keys are standby credentials only for a genuine invalid authentication response; there is **no 429/quota/permission/capacity key rotation** and no billing enablement or purchase. Rate limit errors cause cooldown honoring Retry-After; temporary provider failure causes a brief cooldown, then normal later requests may recover. No repeated uncertain request. Fixed, localized fallback conversations remain available when the model is unavailable. The native Gemini Model adapter runs inside the official OpenAI Agents SDK. The conversational selector chooses a safe greeting, thanks, clarification or fallback in English, Turkish, Persian or Finglish. The approved words are rendered by the application and durably enqueued; the model cannot create bookings or generate arbitrary authoritative customer statements. Domain booking/status/repair responses remain deterministic English/Turkish and their existing extraction/confirmation constraints apply; full natural Persian/Finglish booking extraction or free-text domain dialogue is not yet delivered.
 
 The test mode ends after 45 minutes or Ctrl+C, aborts both live transports and cleans only the generated resources. Default mock modes do not access any Gemini key or API.
+
+## M20 local customer conversation memory
+
+The default fixture supports domain-specific local service-concept vectors and local trigram scoring on plain PostgreSQL. Optional native exact scoring is independently tested in a disposable PostgreSQL 17 / pgvector 0.8.1 service (same pinned image as the release workflow). On an **explicitly disposable** database only, enable `vector` and `pg_trgm` as an authorized DB administrator:
+
+```sql
+CREATE EXTENSION IF NOT EXISTS vector;
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+```
+
+With the disposable test URL set according to this runbook:
+
+```sh
+REQUIRE_POSTGRES_TESTS=true REQUIRE_MEMORY_NATIVE=true node --test --test-name-pattern='isolates durable hybrid memory|requires a fresh delivered v4' server/tests/telegram-customer-ingress.test.js
+```
+
+The ordinary main gate exercises the plain PostgreSQL path; the extra native job verifies both extensions and the same synthetic recall scenario. Memory requires a fresh consent v4 notice. Only eligible prior source messages within the current conversation, grant/generation and 30-day/400-source cap are considered; the derived cache is removed on withdrawal, scope changes, source changes and expiry. Source/audit retention remains unchanged. Try a fictional repair topic, then ask “What did we discuss about screen?”; the deterministic recap names relevant prior service topics without using a booking tool, and never sends historical memory to Gemini. See [the memory architecture](../architecture/memory-context-comparison.md).

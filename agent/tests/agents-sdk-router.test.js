@@ -116,3 +116,22 @@ test("security-boundary decision stays unknown without consulting the model", as
   assert.ok(result.classification.reasonCodes.includes("SECURITY_BOUNDARY"));
   assert.equal(model.calls.length, 0);
 });
+
+test("history hints have a positive local-fixture allow-list on the SDK model boundary",async()=>{
+  const memoryContext={explicitReply:null,replyMissing:false,recent:[{role:"customer",concepts:["battery"]}],recalled:[],activeWorkflows:[]};
+  const {createAgentsSdkDialogueProvider}=await import("../src/orchestration/dialogue.js");
+  const {registerLocalMemoryModel}=await import("../src/orchestration/conversationMemory.js");
+  for(const kind of [undefined,"gemini-fixture","openai","unknown","bookai-local-fixture","registered-local"]){
+    const model=fixtureModel({intent:"unknown",confidence:0.8});model.providerKind=kind;
+    if(kind==="registered-local")registerLocalMemoryModel(model);
+    const provider=createAgentsSdkIntentProvider({model});
+    await provider.classify(projectNormalizedTurn(makeTurn("A fictional inquiry")),{memoryContext});
+    const serialized=JSON.stringify(model.calls[0].input);
+    assert.equal(serialized.includes("battery"),kind==="registered-local",String(kind));
+    const dialogueModel=fixtureModel({kind:"clarify",language:"en"});dialogueModel.providerKind=kind;
+    if(kind==="registered-local")registerLocalMemoryModel(dialogueModel);
+    const dialogue=createAgentsSdkDialogueProvider({model:dialogueModel});
+    await dialogue.choose({text:"A fictional inquiry",policyLocale:"en",memoryContext});
+    assert.equal(JSON.stringify(dialogueModel.calls[0].input).includes("battery"),kind==="registered-local",String(kind));
+  }
+});

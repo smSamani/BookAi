@@ -36,4 +36,5 @@ export * from "./agentEvaluation.js";
 export * from "./langsmithTrace.js";
 export * from "./onlineMonitoring.js";
 export * from "./costLatencyBudgets.js";
-export * from "./releaseGate.js";
+// releaseGate.js is Node-only (SHA-256); release scripts import it directly.
+// Keep the shared browser contract barrel free of Node built-ins.

@@ -42,6 +42,15 @@ sources:
   - id: scenario
     resource: ../../../server/tests/telegram-customer-ingress.test.js
     title: Local Core and Telegram orchestration scenario
+  - id: memory-service
+    resource: ../../../server/services/bookAiConversationMemory.js
+    title: Scope-checked local episodic retrieval and expiry maintenance
+  - id: memory-context-builder
+    resource: ../../../agent/src/orchestration/conversationMemory.js
+    title: Concept embeddings, RRF ranking and bounded context projection
+  - id: memory-index
+    resource: ../../../server/db/migrations/0037_bookai_conversation_memory.sql
+    title: Derived vector cache with invalidation triggers
   - id: memory-context-assessment
     resource: ../../../docs/architecture/memory-context-comparison.md
     title: Comparative source audit of scope, workflow memory and episodic retrieval
@@ -85,4 +94,4 @@ M18: explicit owner-selected Gemini fixture mode supplies a native Gemini Model 
 
 ## Current context maturity
 
-The active SDK route does not include a recent conversation history window, semantic or hybrid conversation retrieval, or a model-loaded historical reply anchor. Durable application-owned workflow fields, consent scope and per-turn checkpoints are implemented. The [memory/context comparison](../../../docs/architecture/memory-context-comparison.md) records the audited distinctions and proposed next milestone; no runtime change.
+M20 adds a local scoped conversation memory service alongside durable workflow fields. Prior eligible text evidence is selected only within the current consent and automation scope. A 30-day / 400-message limit, explicit reply precedence, bounded recent excerpt, topic vectors, lexical/semantic RRF, native optional pgvector/pg_trgm, and exact workflow evidence links are implemented. Only explicitly allow-listed local fixture models receive bounded fixed service concepts and workflow codes; all external or unknown providers receive no historical memory. Missing/ambiguous reply context or unavailable memory on a reply causes fixed local clarification; a reply-anchored booking confirmation must match the accepted review. Explicit recall requests use deterministic topic recap. Existing booking authorization and Core rules never read memory as authority. See [memory architecture](../../../docs/architecture/memory-context-comparison.md).

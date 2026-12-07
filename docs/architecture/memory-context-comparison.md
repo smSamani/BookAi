@@ -1,10 +1,27 @@
 # Agent memory & context: BookAi compared with Donna AI
 
+> **M20 update (2026-12-07):** the table below records the original source audit at 78a4db3. The new implementation and remaining differences are documented in the next section.
+
 **Source audit, 2026-12-07.** Compared the BookAi engineering baseline
 [`78a4db3`](https://github.com/smSamani/BookAi/commit/78a4db3cc6b9fdf27e3862b8ef1da6c2ce3db5b1)
 with DonnaAiSecretary
 [`774f306`](https://github.com/smSamani/DonnaAiSecretary/tree/774f306925f14b03e7a880df601fa3c44192bf0e).
 This is a read-only code comparison, not a new runtime benchmark. No code, data or credentials were copied from Donna; no external model was called.
+
+## M20 — implemented customer memory
+
+The active BookAi fixture now combines durable workflow memory with episodic retrieval and a service-specific semantic layer:
+- Current conversation + exact consent epoch + automation generation, eligible customer-authored text and accepted automated replies, 30-day age cutoff and at most 400 eligible sources (an eligible explicit reply is prioritized within this cap). The derived cache is also capped to that selected source set.
+- Bounded recent excerpt, explicit Telegram reply anchor with no unrelated fallback, source IDs/timestamps/roles, up to two adjacent messages per side within 20 minutes; optional time/speaker filters.
+- Local service-concept embeddings (96-dimensional binary vector representation; the populated dimensions are controlled multilingual service concepts, not learned neural embeddings). The cache stores vectors, concept digest, model version and expiry, not a second raw chat transcript.
+- PostgreSQL stores the index with transactional invalidation. Native pgvector exact cosine and pg_trgm similarity are optional; alternate bounded local scoring is available without extensions (native and fallback scores need not be numerically identical). Weighted reciprocal rank fusion combines thresholded lexical and semantic results. No cross-conversation candidate generation.
+- Internal linked workflow/evidence projection uses exact source-turn associations, rather than guessing relationships. Bounded model hints contain only controlled concepts and workflow-state codes; no raw history, IDs or contact details. Only the explicitly registered in-process local fixture model is allowed to receive them; all external or unknown providers receive no historical memory.
+- Explicit customer recall requests produce a fixed, localized service-topic recap from customer-authored source evidence. This is not current pricing/status, contact autofill, confirmation, or business execution. Missing, stale or ambiguous explicit reply anchors force local clarification (including when memory is unavailable); reply-anchored booking confirmation must independently match the exact delivered review before Core authority can be reserved.
+- Consent notice v4 discloses local 30-day recall. Grant requires the precise delivered current notice (text, metadata, variant, conversation, recipient, and sequence); old or mismatched pending notices are reissued. Withdrawal, renewed consent and automation-generation changes purge derived vectors; source changes invalidate entries, source deletion cascades, and isolated workers perform bounded expiry maintenance. Raw source and audit retention are separate policy decisions.
+
+**Remaining differences:** Donna supports an optional general learned embedding provider and a broader personal knowledge model. BookAi uses deliberately constrained domain concept embeddings instead, and its graph-like view is limited to the booking/status/guidance workflows and exact evidence links. Arbitrary open-domain semantic recall and production customer data processing are not claimed. No external embedding service is configured. This preserves the service agent's privacy and authority boundary.
+
+Sources: [Memory service](../../server/services/bookAiConversationMemory.js), [ranking/context builder](../../agent/src/orchestration/conversationMemory.js), [migration 0037](../../server/db/migrations/0037_bookai_conversation_memory.sql), [processor](../../server/services/bookAiTurnProcessor.js), [memory tests](../../agent/tests/conversation-memory.test.js), [PostgreSQL Telegram scenarios](../../server/tests/telegram-customer-ingress.test.js).
 
 ## Executive conclusion
 
@@ -53,7 +70,9 @@ Links below are pinned to the audited source revision.
 
 Donna's optional embedding-backed architecture is not proof that a particular deployed instance has embeddings enabled. Neither repository's source alone establishes production memory accuracy.
 
-## Proposed next milestone (not implemented by this document)
+## Historical proposal from the baseline audit
+
+M20 implements the bounded service-specific versions described above; this historical proposal records the original acceptance direction and broader future options.
 
 The objective is to add Donna-style context techniques without replacing BookAi's deterministic booking authority.
 
@@ -65,4 +84,4 @@ The objective is to add Donna-style context techniques without replacing BookAi'
 
 Acceptance requires tests for wrong-conversation/consent isolation; retention removes invalidated evidence from retrieval; unavailable retrieval or model gracefully degrades; and exact pricing, confirmation, idempotency and human review controls remain unchanged. Add independent review and the existing release gate for each implementation milestone.
 
-**Product positioning:** BookAi may currently claim durable, governed workflow memory and a modular agent foundation. It should not claim Donna-equivalent semantic memory, unrestricted natural conversation, or universal turnkey integration until those capabilities are implemented and verified.
+**Baseline positioning:** at 78a4db3, only governed workflow memory was implemented. The M20 section above supersedes this baseline for current capability claims; unrestricted natural conversation, generic learned embeddings and universal turnkey integration remain out of scope.

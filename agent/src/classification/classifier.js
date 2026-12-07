@@ -118,7 +118,7 @@ export function createIntentClassifier({ config = resolveIntentClassifierConfig(
     });
   }
 
-  async function classify(normalizedTurn, { abortSignal } = {}) {
+  async function classify(normalizedTurn, { abortSignal, memoryContext } = {}) {
     const startedAt = new Date(clock()).getTime();
     const input = projectNormalizedTurn(normalizedTurn, {
       maxInputChars: classifierConfig.maxInputChars,
@@ -181,7 +181,7 @@ export function createIntentClassifier({ config = resolveIntentClassifierConfig(
         abortListener = () => controller.abort();
         abortSignal.addEventListener("abort", abortListener, { once: true });
       }
-      const providerPromise = provider.classify(input, { timeoutMs: classifierConfig.timeoutMs, abortSignal: controller.signal });
+      const providerPromise = provider.classify(input, { timeoutMs: classifierConfig.timeoutMs, abortSignal: controller.signal, memoryContext });
       const providerResult = validateIntentClassifierProviderResult(await withTimeout(providerPromise, classifierConfig.timeoutMs, controller));
       const result = providerSignal(providerResult, classifierConfig);
       logDecision(input, result, startedAt, { timeout: false });

@@ -7,7 +7,7 @@ status: draft
 tags: [architecture, telegram, messaging, customer, privacy]
 generated:
   by: openai/gpt-6.2
-  at: 2026-12-05T11:13:00Z
+  at: 2026-12-07T13:22:00Z
 sources:
   - id: customer-config
     resource: ../../../server/config/telegramCustomer.js

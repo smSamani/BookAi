@@ -30,7 +30,7 @@ BookAi turns customer conversations into structured, auditable service workflows
 | Service tracking | Booking lookup and status from Core, not generated facts |
 | Service guidance | Approved knowledge and safe escalation when information is unavailable |
 | Human in the loop | Separate operator channel, role-based staff dashboard, takeover, reviewed failure handling |
-| Durable workflow memory | Scoped state, expiry, temporary intent switching, exact turn checkpoints and restart recovery |
+| Agent memory | Durable scoped workflow state, bounded conversation history, explicit reply anchors, multilingual service-concept embeddings, hybrid lexical/semantic recall and weighted reciprocal rank fusion |
 | Governed execution | Consent and withdrawal, idempotency, delivery checkpoints and audited uncertain booking outcomes |
 | Media fixtures | Synthetic voice/image interpretation and bounded PDF metadata handling; no PDF OCR or free-form document understanding |
 
@@ -54,7 +54,20 @@ BookAi turns customer conversations into structured, auditable service workflows
 - **Reliability:** PostgreSQL stores scoped workflow state and checkpoints; durable Inbox/Outbox records and Redis/BullMQ support recoverable delivery and work scheduling.
 - **Oversight:** separate customer/operator channels, consent epochs, automation generations and staff roles control when automation may act.
 
-The active SDK path is intentionally **stateful at the application layer**, not an unbounded LLM conversation. It remembers active workflow fields and decisions; general historical semantic recall is not implemented. See the [memory and context assessment](docs/architecture/memory-context-comparison.md) for the actual design and next-stage opportunities.
+The active SDK path is intentionally **stateful at the application layer**, not an unbounded LLM conversation. It remembers active workflow fields and decisions; historical recall is now a separate governed layer.
+
+### Governed customer memory
+
+| Memory capability | BookAi implementation |
+| --- | --- |
+| Working memory | Exact scoped booking/status/guidance state, restart recovery and workflow links |
+| Episodic memory | Up to 30 days / 400 eligible prior messages per conversation; bounded recent excerpt, source provenance, explicit reply precedence, speaker/time filters and nearby turns |
+| Semantic memory | Local multilingual service-concept embeddings (no external embedding API); PostgreSQL vector cache, optional native pgvector cosine scoring |
+| Hybrid retrieval | Trigram lexical + semantic matching, thresholds and weighted reciprocal rank fusion; optional native pg_trgm |
+| Privacy & lifecycle | Fresh memory disclosure and consent, isolation by conversation/consent epoch/automation generation, source invalidation and bounded expiry maintenance |
+| Customer experience | Local non-authoritative service-topic recap; restricted service-concept hints only for explicitly registered in-process local fixture models; no history sent to Gemini or other external/unknown models |
+
+The memory engine is tailored to service requests, not a generic pretrained semantic search model. Missing or expired reply context triggers a local clarification; a reply-based booking confirmation must target the exact accepted review. It intentionally excludes personal contact fields from model context and never treats history as current booking authority. See the [memory architecture and Donna comparison](docs/architecture/memory-context-comparison.md).
 
 ## One platform, many service domains
 
@@ -76,7 +89,7 @@ Potential applications include appliance repair, automotive service, home mainte
 | Model integration | Google Gemini native API adapter; `gemini-flash-lite-latest` and `gemini-flash-latest`; explicit injected synthetic model by default |
 | Messaging | Official Telegram Bot API; dedicated customer and operator bots; legacy WhatsApp/WAHA adapter |
 | Business backend | Node.js 24, JavaScript ES modules, native HTTP/REST, Zod schema validation |
-| Persistence | PostgreSQL, SQL migrations, node-postgres; local JSON compatibility mode for UI development only |
+| Persistence & memory | PostgreSQL, SQL migrations, node-postgres, scoped vector cache, optional pgvector and pg_trgm; weighted reciprocal rank fusion; local JSON compatibility for UI development only |
 | Asynchronous processing | Redis, BullMQ, ioredis; durable Inbox/Outbox and scoped workflow checkpoints |
 | Frontend | React 19, TypeScript, Vite, Tailwind CSS 4, Motion, Lucide |
 | Integrations | Optional Maps and legacy provider integration boundaries; no live integrations in the default fixture |

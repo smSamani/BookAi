@@ -136,7 +136,7 @@ test("processes only consented private Telegram fixture voice/photos/PDF metadat
     assert.equal(await count("telegram_customer_media_handles"),0);
     await post({text:"/consent"});
     // Simulate an existing v2 consent in the disposable DB; PDF requires a
-    // fresh delivered v3 notice before any attachment is accepted.
+    // fresh delivered current notice before any attachment is accepted.
     await database.pool.query("UPDATE telegram_customer_consents SET notice_version='telegram-consent-v2'");
     assert.equal((await runtime.services.aiOperations.overview()).conversations[0].consent,"renewal_required");
     const legacyScope=(await database.pool.query(`SELECT c.id AS conversation_id,i.id AS identity_id,
@@ -163,7 +163,7 @@ test("processes only consented private Telegram fixture voice/photos/PDF metadat
     assert.equal((await database.pool.query("SELECT file_id_ciphertext FROM telegram_customer_media_handles WHERE message_id=$1",[oldMessage.id])).rows[0].file_id_ciphertext,null);
     assert.equal((await database.pool.query("SELECT notice_version,status FROM telegram_customer_consents")).rows[0].status,"pending");
     await post({text:"/consent"});
-    assert.equal((await database.pool.query("SELECT notice_version FROM telegram_customer_consents")).rows[0].notice_version,"telegram-consent-v3");
+    assert.equal((await database.pool.query("SELECT notice_version FROM telegram_customer_consents")).rows[0].notice_version,"telegram-consent-v4");
     await post(voiceFields("fixture_voice_file"));
     await waitFor(async()=>Number((await database.pool.query("SELECT count(*) FROM media_processing_jobs WHERE status='completed'")).rows[0].count)===1);
     await waitFor(async()=>Number((await database.pool.query("SELECT count(*) FROM normalized_turns WHERE status='ready'")).rows[0].count)===1);
